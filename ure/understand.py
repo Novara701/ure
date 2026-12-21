@@ -19,18 +19,19 @@ COMPARE = [
     re.compile(r"^(?:compare\s+)?(.+?)\s+(?:vs\.?|versus)\s+(.+)", re.I),
     re.compile(r"^compare\s+(.+?)\s+(?:and|with|to)\s+(.+)", re.I),
 ]
-CURRENT = re.compile(r"\b(latest|current|currently|today|recent|recently|this year|as of|202[4-9])\b", re.I)
+CURRENT = re.compile(r"\b(latest|current|currently|today|tonight|yesterday|recent|recently|live|breaking|news|headlines?|this (?:week|month|year|season)|as of)\b", re.I)
 
 LEXICON = {
-    "religion": "bible biblical church christian christianity islam islamic quran muslim god theology theological scripture gospel faith prayer pastor bishop sermon hindu buddhist buddhism jewish judaism worship ministry denomination covenant".split(),
+    "religion": "bible biblical church christian christianity islam islamic quran muslim god theology theological scripture gospel faith prayer pastor bishop sermon torah psalm testament catholic protestant orthodox mosque sunnah hadith koran hindu hinduism buddhist buddhism jewish judaism worship ministry denomination covenant".split(),
     "government": "government parliament assembly senate legislature legislative constitution constitutional election minister ministry policy public administration governance federal state council cabinet democracy regulation agency".split(),
     "law": "law legal court statute legislation judge judicial rights liability contract treaty case ruling tribunal".split(),
-    "medicine": "disease health clinical patient treatment therapy drug medical symptoms diagnosis vaccine cancer diabetes infection hospital surgery mental epidemic".split(),
+    "medicine": "disease health clinical patient treatment therapy drug medical symptoms diagnosis vaccine cancer diabetes infection hospital surgery mental epidemic sleep nutrition brain psychology dementia anxiety".split(),
     "science": "physics chemistry biology experiment energy molecule cell species quantum gene climate evolution particle theory laboratory".split(),
     "history": "war empire ancient medieval revolution colonial century dynasty battle independence historical history treaty kingdom".split(),
-    "sports": "football soccer club league cup match player coach championship tournament basketball cricket tennis olympic team season goal".split(),
+    "sports": "football soccer golf club league cup match player coach championship tournament basketball cricket tennis olympic olympics team season goal sport score fixture standings nba nfl epl uefa fifa afcon arsenal chelsea liverpool rugby baseball formula".split(),
     "technology": "software algorithm network internet computer programming blockchain security encryption database hardware machine learning protocol".split(),
-    "economics": "economy economic inflation trade market gdp finance bank currency tax investment unemployment growth price".split(),
+    "economics": "business economy economic inflation trade market gdp finance bank currency tax investment unemployment growth price stock share sp500 earnings bond dividend portfolio revenue fiscal monetary naira exchange forex financial investing cryptocurrency bitcoin".split(),
+    "news": "news headline breaking update journalism journalist".split(),
     "society": "discrimination inequality culture social gender migration poverty education community identity racism society".split(),
     "environment": "climate environment pollution biodiversity conservation emissions ecosystem forest water energy sustainability".split(),
 }
@@ -41,9 +42,10 @@ FACETS = {
     "medicine": [("Clinical evidence", "clinical trial evidence"), ("Reviews", "systematic review"), ("Epidemiology", "prevalence epidemiology"), ("Guidelines", "guidelines recommendations")],
     "science": [("Mechanisms", "mechanism"), ("Experimental evidence", "experimental evidence study"), ("Reviews", "review"), ("Applications", "applications")],
     "history": [("Causes", "causes origins"), ("Course of events", "events timeline"), ("Consequences", "consequences legacy"), ("Historians' accounts", "historians interpretation")],
-    "sports": [("Background", "history"), ("Records and results", "records results statistics"), ("Key figures", "players coaches"), ("Performance analysis", "performance analysis")],
+    "news": [("Official statements", "official statement"), ("Reporting", "reports"), ("Background", "background")],
+    "sports": [("Records and results", "results scores"), ("Background", "history"), ("Key figures", "players coaches"), ("Performance analysis", "performance analysis")],
     "technology": [("How it works", "architecture how it works"), ("Development history", "history development"), ("Applications", "applications use cases"), ("Risks and limits", "limitations risks security")],
-    "economics": [("Data", "statistics data"), ("Policy", "policy effects"), ("Theory", "theory model"), ("History", "history")],
+    "economics": [("Data", "statistics data"), ("Official reports", "official report"), ("Market analysis", "market analysis"), ("History", "history")],
     "society": [("Definitions", "definition concept"), ("Law and policy", "law policy"), ("Effects", "effects impact"), ("Historical background", "history")],
     "environment": [("Evidence", "evidence measurements"), ("Causes", "causes drivers"), ("Policy", "policy"), ("Impacts", "impacts")],
     "general": [("Overview", "overview"), ("History", "history background"), ("Debates", "debate criticism"), ("Evidence", "study evidence")],
@@ -73,8 +75,11 @@ def analyze(query):
             if a and b:
                 compare, intent = [a, b], "compare"
                 break
+    # Preserve common financial and geographic names that tokenization would split.
+    subject = re.sub(r"\bU\.S\.(?:A\.)?", "United States", subject, flags=re.I)
+    subject = re.sub(r"\bUS\b", "United States", subject)
     search_text = " ".join(
-        w for w in textutil.tokens(subject) if w not in textutil.STOP and w not in textutil.FILLER and len(w) > 1
+        w.removesuffix("'s") for w in textutil.tokens(subject) if w not in textutil.STOP and w not in textutil.FILLER and len(w) > 1
     ) or " ".join(textutil.tokens(original))
     terms = textutil.content_terms(subject or original) or textutil.content_terms(original)
     stems = set(terms)
@@ -83,10 +88,18 @@ def analyze(query):
         hits = len(stems & {textutil.stem(w) for w in words})
         if hits > best_hits:
             best, best_hits = name, hits
+    current = bool(CURRENT.search(original)) or str(datetime.date.today().year) in terms
+    if best == "economics" and not textutil.years_in(original) and stems & {"price", "rate", "quote"}:
+        current = True
+    if best == "sports" and stems & {"score", "fixture", "standing"} and not textutil.years_in(original):
+        current = True
+    if current:
+        terms = textutil.current_terms(subject)
     return {
         "query": original, "subject": subject, "search_text": search_text, "terms": sorted(set(terms)),
         "intent": intent, "discipline": best, "discipline_hits": best_hits, "compare": compare,
-        "needs_current": bool(CURRENT.search(original)),
+        "needs_current": current,
+        "headlines": current and (not terms or bool(stems & {"news", "headline", "break", "update"})),
     }
 
 
@@ -97,6 +110,8 @@ def _direction(idx, label, queries, terms):
 def plan(an, cfg, exclude=()):
     st = an["search_text"]
     dirs = [_direction(1, "Core question", [st], an["terms"])]
+    if an["headlines"] and not an["terms"]:
+        return dirs
     n = 2
     if an["compare"]:
         for item in an["compare"]:
@@ -107,8 +122,11 @@ def plan(an, cfg, exclude=()):
         dirs.append(_direction(n, "Direct comparison", [f"{both} comparison"], ["comparison", "difference", "compare"]))
         n += 1
     if an["needs_current"]:
-        year = datetime.date.today().year
-        dirs.append(_direction(n, "Recent developments", [f"{st} {year}", f"{st} recent"], ["recent", "new", str(year)]))
+        year = str(datetime.date.today().year)
+        recent = " ".join(w for w in st.split() if w != year) + " " + year
+        if recent == st:
+            recent = f"{st} updates"
+        dirs.append(_direction(n, "Recent developments", [recent], ["recent", "new", year]))
         n += 1
     for label, suffix in FACETS[an["discipline"]]:
         if len(dirs) >= cfg["directions"]:
@@ -121,7 +139,7 @@ def plan(an, cfg, exclude=()):
 
 def expansion(an, candidates, used_queries, limit, next_index):
     """Pick new directions from what the previous round found: topics that several records share,
-    then word pairs that recur across abstracts. Both come from the retrieved records, not a template."""
+    then word pairs that recur across abstracts or search previews."""
     qterms = set(an["terms"])
     topic_count = Counter()
     for c in candidates:
@@ -137,13 +155,13 @@ def expansion(an, candidates, used_queries, limit, next_index):
     if len(picks) < limit:
         pair_count = Counter()
         for c in candidates:
-            toks = textutil.content_terms(c.abstract[:1500])
+            toks = textutil.content_terms((c.abstract or c.snippet)[:1500])
             seen = set()
             for a, b in zip(toks, toks[1:]):
                 if a == b or {a, b} & qterms:
                     continue
                 seen.add(f"{a} {b}")
-            pair_count.update(seen)
+            pair_count.update(sorted(seen))
         for pair, n in pair_count.most_common(30):
             if n < 3:
                 break

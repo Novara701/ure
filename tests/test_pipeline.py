@@ -158,7 +158,7 @@ class ModeAndFailureTests(unittest.TestCase):
         self.assertTrue(any("Crossref did not answer" in l for l in logs))
 
     def test_all_providers_down_is_an_error_not_an_empty_report(self):
-        ctx = make_context(fail=("OpenAlex", "Crossref", "Wikipedia"))
+        ctx = make_context(fail=("OpenAlex", "Crossref", "Wikipedia", "Europe PMC", "Mwmbl"))
         rid = run_once(ctx)
         run = ctx.db.get_run(rid)
         self.assertEqual(run["status"], "error")

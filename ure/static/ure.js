@@ -222,7 +222,8 @@
       if (s.status_before) dl.appendChild(row('Label before the comparison', LABELS[s.status_before] || s.status_before));
       dl.appendChild(row('Kind of source', s.type));
       if (s.authors && s.authors.length) dl.appendChild(row('Authors', s.authors.join(', ')));
-      if (s.year) dl.appendChild(row('Year', String(s.year)));
+      if (s.published) dl.appendChild(row('Publication date', s.published));
+      else if (s.year) dl.appendChild(row('Year', String(s.year)));
       if (s.venue || s.publisher) dl.appendChild(row('Published in', [s.venue, s.publisher].filter(Boolean).join(', ')));
       dl.appendChild(row('What U-R-E read', s.retrieval));
       if (s.doi) {

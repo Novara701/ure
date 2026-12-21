@@ -1,14 +1,14 @@
 """Runs one piece of research end to end. Every event it emits describes something that happened."""
 import datetime
 import logging
-import math
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import analyze, report as report_mod, textutil, understand, verify
+from . import analyze, report as report_mod, search, textutil, understand, verify
 from .net import ProviderError
-from .providers import Wikipedia, crossref_lookup
+from .providers import Wikipedia, Wikisource, crossref_lookup
 
 log = logging.getLogger("ure")
 _stats_lock = threading.Lock()
@@ -37,39 +37,27 @@ def _title_match(a, b):
     return j >= 0.6 or len(ta & tb) / min(len(ta), len(tb)) >= 0.85
 
 
-def _coverage(cand, qterms):
-    if not qterms:
-        return 0.0
-    body = textutil.term_set(cand.title + " " + cand.abstract[:2500])
-    title = textutil.term_set(cand.title)
-    cov = len(qterms & body) / len(qterms)
-    bonus = 0.3 * len(qterms & title) / len(qterms)
-    cite = min(0.1, 0.02 * math.log10(1 + max(cand.cited_by, 0)))
-    return cov + bonus + cite
-
-
-def _interleave(lists):
-    out, i = [], 0
-    while any(i < len(l) for l in lists):
-        for l in lists:
-            if i < len(l):
-                out.append(l[i])
-        i += 1
-    return out
-
-
 def _merge(pool, cand, direction_id):
+    if cand.abstract and not cand.abstract_provider:
+        cand.abstract_provider = cand.provider
     k = cand.key()
     cur = pool.get(k)
     if cur is None:
         cand.directions.add(direction_id)
         pool[k] = cand
         return True
+    # Prefer primary API text over a search listing of the same URL.
+    if cand.kind in ("primary", "encyclopedia", "news") and cur.kind == "web":
+        cur.provider, cur.title, cur.kind = cand.provider, cand.title, cand.kind
+        cur.text_origin = cand.text_origin
+        cur.publisher = cand.publisher or cur.publisher
+    if not cur.abstract and cand.abstract:
+        cur.abstract_provider = cand.abstract_provider
     for p in cand.found_by:
         if p not in cur.found_by:
             cur.found_by.append(p)
     cur.directions.add(direction_id)
-    for attr in ("abstract", "url", "oa_url", "doi", "venue", "publisher", "year"):
+    for attr in ("abstract", "url", "oa_url", "doi", "venue", "publisher", "year", "snippet", "published", "authors"):
         if not getattr(cur, attr) and getattr(cand, attr):
             setattr(cur, attr, getattr(cand, attr))
     cur.cited_by = max(cur.cited_by, cand.cited_by)
@@ -155,37 +143,51 @@ def _run(ctx, run_id, ev):
     db.set_plan(run_id, directions)
     ev.emit("plan", directions=[{"id": d["id"], "label": d["label"], "queries": d["queries"]} for d in directions])
 
-    providers = ctx.providers
+    providers = search.select_providers(ctx.providers, an)
+    if not providers:
+        msg = "No search providers are enabled for this question. Check the server settings."
+        db.set_status(run_id, "error", error=msg)
+        ev.emit("failed", message=msg)
+        return
+    requested = Counter()
+    stats["by_provider"] = {}
     pool, kept, works = {}, set(), []
     used_queries = set()
     qterms = set(an["terms"])
-    wiki = next((p for p in providers if isinstance(p, Wikipedia)), None)
+    readers = {p.name: p for p in providers if isinstance(p, (Wikipedia, Wikisource))}
     wiki_seen = 0
-    round_dirs = directions
+    next_dirs = directions
     all_dirs = list(directions)
 
     for rnd in range(1, cfg["rounds"] + 1):
         if time.monotonic() > deadline:
             stats["stopped"] = "the time budget for this research ended"
             break
+        rounds_left = cfg["rounds"] - rnd
+        if not next_dirs:
+            stats["stopped"] = "the previous round did not point to new directions"
+            break
+        tasks = list(search.tasks_for(providers, next_dirs, an, requested, rounds_left))
+        if not tasks:
+            stats["stopped"] = "the enabled providers reached their search limits"
+            break
         if rnd > 1:
-            ev.stage("expanding", "Following up on what the first round found")
-            round_dirs = understand.expansion(an, list(pool.values()), used_queries, min(3, cfg["directions"]), len(all_dirs) + 1)
-            if not round_dirs:
-                stats["stopped"] = "the first round did not point to new directions"
-                ev.log("The first round did not point to any new directions, so searching stops here.")
-                break
-            all_dirs.extend(round_dirs)
+            ev.stage("expanding", "Following up on what the previous round found")
+            all_dirs.extend(d for d in next_dirs if any(d == used for _, used, _ in tasks))
             ev.emit("plan", directions=[{"id": d["id"], "label": d["label"], "queries": d["queries"]} for d in all_dirs])
+        fresh_keys = set()
         stats["rounds"] = rnd
-        ev.stage("searching", f"Searching {', '.join(p.name for p in providers)}")
+        names = list(dict.fromkeys(p.name for p, _, _ in tasks))
+        ev.stage("searching", f"Searching {', '.join(names)}")
+        used_queries.update(q.lower() for _, _, q in tasks)
 
-        tasks = [(p, d, q) for d in round_dirs for q in d["queries"] for p in providers]
-        for _, _, q in tasks:
-            used_queries.add(q.lower())
-        round_new = []
+        def lookup(provider, query):
+            if time.monotonic() >= deadline:
+                raise ProviderError("time budget reached")
+            return provider.search(ctx.fetcher, query, cfg["per_query"])
+
         with ThreadPoolExecutor(max_workers=max(1, min(s.workers, len(tasks)))) as ex:
-            futs = {ex.submit(p.search, ctx.fetcher, q, cfg["per_query"]): (p, d, q) for p, d, q in tasks}
+            futs = {ex.submit(lookup, p, q): (p, d, q) for p, d, q in tasks}
             for fut in as_completed(futs):
                 p, d, q = futs[fut]
                 try:
@@ -197,11 +199,10 @@ def _run(ctx, run_id, ev):
                     continue
                 stats["searches"][p.name] = stats["searches"].get(p.name, 0) + 1
                 stats["results"] += len(cands)
-                fresh = 0
+                stats["by_provider"][p.name] = stats["by_provider"].get(p.name, 0) + len(cands)
                 for c in cands:
                     if _merge(pool, c, d["id"]):
-                        fresh += 1
-                        round_new.append(c)
+                        fresh_keys.add(c.key())
                 ev.log(f"{p.name} returned {len(cands)} result{'' if len(cands) == 1 else 's'} for \"{q}\".")
         stats["unique"] = len(pool)
 
@@ -213,17 +214,15 @@ def _run(ctx, run_id, ev):
 
         # choose what to retrieve
         remaining = cfg["fetch"] - len(kept)
-        by_provider = {}
-        for c in round_new:
-            if c.key() in kept:
-                continue
-            cov = _coverage(c, qterms)
-            if c.provider != "Wikipedia" and cov < 0.34:
-                continue
-            by_provider.setdefault(c.provider, []).append((cov, c))
-        ranked = [[c for _, c in sorted(v, key=lambda x: -x[0])] for v in by_provider.values()]
-        chosen = _interleave(ranked)[: max(remaining, 0)]
-        skipped = len(round_new) - len(chosen)
+        # Keep some capacity for a deeper search. Earlier candidates remain eligible.
+        next_dirs = []
+        if rounds_left and remaining >= 3:
+            relevant = [c for c in pool.values() if search.relevance(c, an)]
+            next_id = max(int(d["id"][1:]) for d in all_dirs) + 1
+            next_dirs = understand.expansion(an, relevant, used_queries, min(3, cfg["directions"]), next_id)
+        reserve = max(1, int(remaining * .3)) if next_dirs else 0
+        chosen = search.ranked(pool, kept, an, remaining - reserve, fresh_keys)
+        skipped = len(pool) - len(kept) - len(chosen)
         left_out = f" {skipped} left out as off topic or over the limit for this mode." if skipped else ""
         ev.log(f"Keeping {len(chosen)} source{'' if len(chosen) == 1 else 's'} to retrieve.{left_out}")
         if not chosen:
@@ -250,7 +249,10 @@ def _run(ctx, run_id, ev):
         ev.stage("retrieving", "Retrieving and checking sources")
         dterms = {d["id"]: set(d["terms"]) for d in all_dirs}
         with ThreadPoolExecutor(max_workers=max(1, min(s.workers, len(new_works)))) as ex:
-            list(ex.map(lambda w: _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, wiki, stats), new_works))
+            list(ex.map(lambda w: _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats), new_works))
+        if rnd < cfg["rounds"] and len(kept) >= cfg["fetch"]:
+            stats["stopped"] = "the source limit was reached"
+            break
         if rnd < cfg["rounds"] and len(new_works) < 2:
             stats["stopped"] = "the round added fewer than two new sources"
             break
@@ -294,6 +296,7 @@ def _run(ctx, run_id, ev):
         f.update(strength.get(f["fid"], {"strength": "limited", "independent": 1, "sources": [f["sid"]]}))
 
     sources = [w.data for w in works]
+    stats["selected_by_provider"] = dict(Counter(name for s in sources for name in s["found_by"]))
     for w in works:
         w.data["findings"] = [f["fid"] for f in findings if f["sid"] == w.sid]
         db.save_source(run_id, w.sid, _public(w.data))
@@ -324,14 +327,18 @@ def _public(data):
     return {k: v for k, v in data.items() if not k.startswith("_")}
 
 
-def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, wiki, stats):
+def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats):
     c = w.cand
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     text, original_ok, reason, retrieval = "", False, "", "nothing retrieved"
     provider_text = c.abstract or ""
     fetcher = ctx.fetcher
     try:
-        if c.provider == "Wikipedia":
+        if c.observations:
+            original_ok = True
+            retrieval = "World Bank annual indicator data"
+        elif c.provider == "Wikipedia":
+            wiki = readers.get("Wikipedia")
             text = provider_text
             original_ok = bool(text)
             retrieval = "Wikipedia article text"
@@ -343,7 +350,14 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, wiki, stats):
                 except Exception:
                     pass
         else:
-            urls = [u for u in dict.fromkeys([c.oa_url, c.url]) if u]
+            if c.provider == "Wikisource" and c.provider in readers and time.monotonic() < deadline:
+                try:
+                    text = readers[c.provider].full_text(fetcher, c.title)
+                    if text:
+                        original_ok, retrieval = True, "Wikisource document text"
+                except ProviderError as exc:
+                    reason = str(exc)
+            urls = [u for u in dict.fromkeys([c.oa_url, c.url]) if u and not original_ok]
             for u in urls:
                 if time.monotonic() > deadline:
                     reason = "the time budget for this research ended"
@@ -355,18 +369,26 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, wiki, stats):
                     with _stats_lock:
                         stats["fetch_ok"] += 1
                     text, original_ok = r.text, True
+                    if r.published and not c.published:
+                        try:
+                            c.published = datetime.date.fromisoformat(r.published[:10]).isoformat()
+                            c.year = int(c.published[:4])
+                        except ValueError:
+                            pass
                     retrieval = {"pdf": "Original PDF", "html": "Original page", "text": "Original text"}.get(r.kind, "Original")
                     break
                 reason = r.reason
             if not original_ok and provider_text:
                 text = provider_text
-                retrieval = f"Abstract supplied by {c.found_by[0] if c.found_by else c.provider}"
-            if not urls and not reason:
+                retrieval = f"Abstract supplied by {c.abstract_provider or c.provider}"
+            if not original_ok and not urls and not reason:
                 reason = "no address was available"
         doi_check = "n/a"
         if c.doi:
             if c.provider == "Crossref":
                 doi_check = "confirmed"
+            elif time.monotonic() >= deadline or "crossref" in {x.lower() for x in ctx.settings.disabled_providers}:
+                doi_check = "unchecked"
             else:
                 try:
                     rec = crossref_lookup(fetcher, c.doi)
@@ -380,11 +402,20 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, wiki, stats):
             with _stats_lock:
                 stats["doi_checks"][doi_check] = stats["doi_checks"].get(doi_check, 0) + 1
         limit = 3 if original_ok else 2
-        found = extract_findings(text, qterms, dterms, sorted(c.directions) or ["d1"], limit) if text else []
+        passage_terms = qterms
+        if c.kind == "news" and (not qterms or qterms <= textutil.term_set(" ".join(c.topics))):
+            # For a general headline request, match the fetched article to its own headline.
+            passage_terms = textutil.term_set(c.title)
+        found = extract_findings(text, passage_terms, dterms, sorted(c.directions) or ["d1"], limit) if text else []
+        if c.published and c.kind == "news":
+            for finding in found:
+                finding["score"] += .35
         status, why = verify.decide(
-            original_ok, bool(provider_text), doi_check, bool(found), c.found_by[0] if c.found_by else c.provider,
+            original_ok, bool(provider_text), doi_check, bool(found), c.abstract_provider or c.provider,
             reason, encyclopedia=(c.provider == "Wikipedia"),
         )
+        if c.observations:
+            status, why = "verified", "These annual values were returned directly by the World Bank indicator API."
     except Exception:
         log.exception("processing failed for %s", c.title)
         found, status, why, doi_check = [], "inaccessible", "An unexpected error stopped the check on this source.", "unchecked"
@@ -395,6 +426,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, wiki, stats):
     w.data = {
         "sid": w.sid, "title": c.title, "authors": c.authors, "year": c.year or None, "venue": c.venue,
         "publisher": c.publisher, "doi": c.doi, "url": c.url, "oa_url": c.oa_url, "provider": c.provider,
+        "published": c.published, "observations": c.observations,
         "found_by": c.found_by, "type": verify.classify(c), "origin": verify.origin_key(c), "status": status,
         "reason": why, "retrieval": retrieval, "doi_check": doi_check, "retrieved_at": now, "directions": sorted(c.directions),
         "findings": [],

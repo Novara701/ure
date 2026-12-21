@@ -5,7 +5,7 @@
 <div class="page wide-page stagger" data-page="report" data-run="{{ run.id }}">
   <p class="crumb"><a href="/saved">{{ icon('save') }}Saved research</a> / Research report{% if parent %} / Follows <a href="/r/{{ parent.id }}">{{ parent.query|truncate(60) }}</a>{% endif %}</p>
   <h1 class="rq">{{ run.query }}</h1>
-  <p class="meta">{{ rep.mode_label }}. {{ run.created|fdate }}. {{ rep.sources|length }} source{{ '' if rep.sources|length == 1 else 's' }} retrieved{% if rep.method.elapsed %} in {{ rep.method.elapsed }} seconds{% endif %}.</p>
+  <p class="meta">{{ rep.mode_label }}. {{ run.created|fdate }}. {{ rep.sources|length }} source{{ '' if rep.sources|length == 1 else 's' }} selected{% if rep.method.elapsed %} in {{ rep.method.elapsed }} seconds{% endif %}.</p>
 
   <div class="actions">
     <a class="btn secondary" href="/r/{{ run.id }}/export/md" download>{{ icon('download') }}Markdown</a>
@@ -33,6 +33,19 @@
     <article class="doc">
       <section id="summary">
         <h2>Summary</h2>
+        {% if rep.scope.freshness %}<p class="notice">{{ rep.scope.freshness }}</p>{% endif %}
+        {% for s in rep.sources if s.observations %}
+        <section class="indicator">
+          <h3>{{ s.title }} {{ tag(s) }}</h3>
+          <p class="note">Annual observations from {{ s.provider }}. Values are rounded for display.</p>
+          <div class="observations">
+          {% for v in s.observations[:5] %}
+            <div><span>{{ v.year }}</span><strong>{{ "{:,.4g}".format(v.value) if 0 < v.value|abs < 0.01 else "{:,.2f}".format(v.value) }}</strong></div>
+          {% endfor %}
+          </div>
+          {% if s.observations|length > 5 %}<p class="note">The five most recent years are shown. Open the source for the complete series.</p>{% endif %}
+        </section>
+        {% endfor %}
         {% if rep.generated_summary %}
         <p class="passage">{{ rep.generated_summary.text|cites }}</p>
         <p class="note">Written by a language model ({{ rep.generated_summary.model }}) from the passages in this report. Check each claim against its source.</p>
@@ -40,8 +53,18 @@
         {% if rep.key_findings %}
         <h3>Key findings</h3>
         {% for f in rep.key_findings %}{{ finding(f, src, run) }}{% endfor %}
-        {% else %}
+        {% elif not rep.sources|selectattr('observations')|list %}
         <p>No passage that answers the question could be extracted from the retrieved sources.</p>
+        {% endif %}
+        {% if rep.scope.needs_current %}
+        {% for s in rep.sources if s.type == 'News article' %}
+          {% if loop.first %}<h3>News links</h3><p class="note">These headlines help you find the originals. Check each label to see what was read.</p>{% endif %}
+          <div class="news-link">
+            <div><a href="{{ s.url }}" target="_blank" rel="noopener noreferrer">{{ s.title }}</a>
+            <p class="smeta">{{ s.publisher }}{% if s.published %} · {{ s.published }}{% endif %}</p></div>
+            {{ tag(s) }}
+          </div>
+        {% endfor %}
         {% endif %}
         <ul class="counts">
           {% for s in STATUSES %}{% if rep.status_counts[s] %}<li>{{ mark(s) }}<span>{{ rep.status_counts[s] }} {{ LABELS[s]|lower }}</span></li>{% endif %}{% endfor %}
@@ -51,6 +74,20 @@
       <section id="scope">
         <h2>Scope</h2>
         <p>The question was searched in {{ rep.scope.directions|length }} direction{{ '' if rep.scope.directions|length == 1 else 's' }}. Subject area, estimated from keywords in the question: {{ rep.scope.subject_area }}.</p>
+        {% if rep.method.coverage %}
+        <div class="coverage">
+          <table>
+            <caption>Provider coverage</caption>
+            <thead><tr><th>Provider</th><th>Results</th><th>Selected</th><th>Failed searches</th></tr></thead>
+            <tbody>
+            {% for entry in rep.method.coverage %}
+            <tr><th scope="row">{{ entry.name }}</th><td>{{ entry.returned }}</td><td>{{ entry.selected }}</td><td>{{ entry.failed }}</td></tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="note">The same source can appear in multiple indexes. Selected sources are counted for each index that found them.</p>
+        {% endif %}
         <ol class="dirs">
           {% for d in rep.scope.directions %}<li><strong>{{ d.label }}.</strong> Searched for {% for q in d.queries %}"{{ q }}"{{ ', ' if not loop.last }}{% endfor %}.</li>{% endfor %}
         </ol>
@@ -156,7 +193,7 @@
             {{ mark(s.status) }}
             <div>
               <p class="stitle"><button type="button" class="linkbtn" data-sid="{{ s.sid }}"><span class="tag-id">{{ s.sid }}</span> {{ s.title }}</button></p>
-              <p class="smeta">{{ LABELS[s.status] }}. {{ s.type }}{% if s.year %}, {{ s.year }}{% endif %}{% if s.authors %}. {{ s.authors[:3]|join(', ') }}{{ ' and others' if s.authors|length > 3 }}{% endif %}</p>
+              <p class="smeta">{{ LABELS[s.status] }}. {{ s.type }} · {{ s.found_by|join(", ") }}{% if s.published %}, {{ s.published }}{% elif s.year %}, {{ s.year }}{% endif %}{% if s.authors %}. {{ s.authors[:3]|join(', ') }}{{ ' and others' if s.authors|length > 3 }}{% endif %}</p>
             </div>
           </li>
           {% endfor %}

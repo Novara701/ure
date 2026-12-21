@@ -523,3 +523,29 @@ dialog[open]::backdrop { animation: fade-in var(--t-enter) var(--ease); }
   .tag { border: 0; padding: 0 6px 0 0; }
   .finding { break-inside: avoid; }
 }
+
+/* Provider and evidence details */
+.providers > div { flex-wrap: wrap; gap: 18px clamp(22px, 3.5vw, 55px); }
+.more-providers { font-size: 14px; color: var(--accent); text-underline-offset: 4px; }
+.coverage { overflow-x: auto; margin-top: 24px; }
+.coverage table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+.coverage caption { text-align: left; font-weight: 600; font-size: 17px; margin-bottom: 8px; }
+.coverage :is(th, td) { text-align: right; padding: 10px 8px; border-bottom: 1px solid var(--rule); }
+.coverage th { font-weight: 500; }
+.coverage th:first-child { text-align: left; }
+.coverage thead, .observations span { color: var(--ink2); }
+.doc .indicator { margin: 20px 0; padding: 18px; background: var(--surface); border-radius: 16px; border: 1px solid var(--rule); }
+.indicator h3 { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 0; flex-wrap: wrap; }
+.observations { display: flex; gap: 12px 20px; flex-wrap: wrap; margin-top: 16px; font-variant-numeric: tabular-nums; }
+.observations div { display: grid; gap: 4px; flex: 1; }
+.observations span { font-size: 13px; }
+.observations strong { color: var(--accent); white-space: nowrap; }
+.news-link { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; padding: 16px 0; border-bottom: 1px solid var(--rule); }
+.news-link a { font-weight: 500; }
+@media (max-width: 700px) {
+  .providers > div { gap: 16px 24px; max-width: 350px; margin-inline: auto; }
+  .more-providers { font-size: 13px; }
+  .news-link { flex-direction: column; }
+  .coverage table { font-size: 12px; }
+  .coverage :is(th, td) { padding: 9px 4px; }
+}

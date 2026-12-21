@@ -21,7 +21,7 @@ DEFINITIONS = {
 STRENGTH_LABELS = {
     "strong": "Strongly supported",
     "limited": "Limited evidence",
-    "emerging": "Emerging research",
+    "emerging": "Recent evidence",
     "disputed": "Disputed",
 }
 
@@ -31,7 +31,7 @@ _TYPE_MAP = {
     "monograph": "Book", "edited-book": "Book", "reference-book": "Book", "preprint": "Preprint",
     "posted-content": "Preprint", "dissertation": "Thesis", "report": "Institutional report",
     "report-series": "Institutional report", "dataset": "Dataset", "review": "Academic publication",
-    "encyclopedia": "Encyclopedia",
+    "encyclopedia": "Encyclopedia", "web": "Web page", "news": "News article", "primary": "Primary text",
 }
 
 

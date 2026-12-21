@@ -102,8 +102,18 @@ class FakeFetcher:
         self.fail = set(fail)
         self.calls = []
 
-    def get_json(self, url, params=None, ttl=0):
+    def get_feed(self, url, ttl=0):
+        self.calls.append(("feed", url))
+        return []
+
+    def get_json(self, url, params=None, ttl=0, **kwargs):
         self.calls.append((url, params))
+        for domain, name in (("mwmbl.org", "Mwmbl"), ("ebi.ac.uk", "Europe PMC"), ("wikisource.org", "Wikisource"),
+                             ("gdeltproject.org", "GDELT"), ("search.brave.com", "Brave")):
+            if domain in url:
+                if name in self.fail:
+                    raise ProviderError("timeout")
+                return {}
         if "openalex" in url:
             if "OpenAlex" in self.fail:
                 raise ProviderError("HTTP 503", 503)

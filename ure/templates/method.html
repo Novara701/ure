@@ -10,9 +10,9 @@
   <ol class="steps">
     <li><strong>It reads the question.</strong> It removes filler words, notices comparisons ("A versus B"), and guesses a subject area from keywords. This is a keyword match, not an understanding of the topic.</li>
     <li><strong>It plans directions.</strong> The core question is always one direction. Others come from the subject area, and from the question itself when it compares two things or asks for recent developments. In modes with more than one round, later directions come from topics and phrases that recur in the records the first round returned.</li>
-    <li><strong>It searches.</strong> Every direction is sent to each provider at the same time. If a provider does not answer, the others carry on and the report says so.</li>
-    <li><strong>It picks sources to retrieve.</strong> Results are merged by DOI or title, scored by how many of the question's terms appear in the title and abstract, and mixed across providers. The mode sets how many are kept.</li>
-    <li><strong>It retrieves them.</strong> It requests the open-access copy and the publisher page where an address exists. It obeys robots.txt, never contacts private addresses, and limits file sizes. Wikipedia text comes directly from Wikipedia. When the original cannot be read, an abstract supplied by the provider is used if there is one.</li>
+    <li><strong>It searches.</strong> General web and reference searches run alongside specialist searches selected by topic. Time-sensitive questions include news sources. Publisher feeds are filtered locally. Each provider has a request limit. The Scope section lists which providers answered, returned results or failed.</li>
+    <li><strong>It picks sources to retrieve.</strong> It merges matching DOIs and equivalent links, then ranks results by the terms in titles, abstracts and search previews. It favors recent publication dates for current questions and balances providers and publishers. The mode sets how many are kept.</li>
+    <li><strong>It retrieves them.</strong> It requests the open-access copy and the publisher page where an address exists. It obeys robots.txt, never contacts private addresses, and limits file sizes. Wikipedia and Wikisource can supply their own text. Web snippets and headlines are never quoted as evidence. World Bank data appears separately with the indicator name, years, units and source link. When the original cannot be read, an abstract supplied by the provider is used if there is one.</li>
     <li><strong>It extracts passages.</strong> It copies sentences that contain enough of the question's terms. Nothing is paraphrased, so every sentence in the findings exists in the source it is attached to.</li>
     <li><strong>It labels each source.</strong> See the rules below.</li>
     <li><strong>It compares sources.</strong> Similar passages are grouped. Sources from the same publisher, the same site, or with heavily overlapping text count as one origin. Passages that give different dates, different figures, or opposite statements about the same thing are flagged.</li>
@@ -24,7 +24,7 @@
     {% for s in STATUSES %}<div>{{ mark(s) }}<dt>{{ LABELS[s] }}</dt><dd>{{ DEFINITIONS[s] }}</dd></div>{% endfor %}
   </dl>
   <ul class="plainlist">
-    <li><strong>Verified</strong> needs the original page or text to have been retrieved, a passage that answers the question to be found in it, and, when there is a DOI, Crossref to confirm that the DOI belongs to a work with the same title. Wikipedia articles are retrieved directly from Wikipedia, so they can be verified without a DOI.</li>
+    <li><strong>Verified</strong> needs the original page or text to have been retrieved, a passage that answers the question to be found in it, and, when there is a DOI, Crossref to confirm that the DOI belongs to a work with the same title. For a dataset, Verified means the values came directly from the provider. It does not establish that the data is up to date.</li>
     <li><strong>Partially verified</strong> means something is missing: only the provider's abstract was available, the DOI could not be confirmed, or the DOI record shows a different title.</li>
     <li><strong>Unverified</strong> means text was retrieved but nothing in it answered the question closely enough to cite.</li>
     <li><strong>Inaccessible</strong> means neither the original nor an abstract could be read. The reason is shown on the source.</li>
@@ -35,7 +35,7 @@
   <ul class="plainlist">
     <li><strong>Strongly supported:</strong> at least two independent origins support a similar passage, and at least one of the sources was verified.</li>
     <li><strong>Limited evidence:</strong> one origin, or sources that are not independent of each other.</li>
-    <li><strong>Emerging research:</strong> every supporting source was published in the last two years, with at most two origins.</li>
+    <li><strong>Recent evidence:</strong> every supporting source was published in the last two years, with at most two origins.</li>
     <li><strong>Disputed:</strong> the passage is part of a flagged disagreement.</li>
   </ul>
 
@@ -43,7 +43,7 @@
   <ul class="plainlist">
     <li>It does not search the whole web, only the providers listed on the home page.</li>
     <li>It does not follow the reference lists inside papers.</li>
-    <li>It works in English.</li>
+    <li>Search planning and passage extraction are designed for English. Live scores, market quotes and breaking news can lag behind events.</li>
     <li>It cannot read pages that need a login, a paywall or a script to display, and it does not try to get around them.</li>
     <li>Its labels describe what it could confirm. They do not decide whether a claim is true.</li>
   </ul>

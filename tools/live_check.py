@@ -1,5 +1,5 @@
 """Run this on a machine with internet access before relying on U-R-E.
-It calls the real OpenAlex, Crossref and Wikipedia APIs and the guarded page fetcher, and says what worked.
+It checks each enabled provider with a public sample query and tests page retrieval.
 Exit status is 0 only if every check passed."""
 import sys
 from pathlib import Path
@@ -8,10 +8,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ure.config import Settings  # noqa: E402
 from ure.net import Fetcher  # noqa: E402
-from ure.providers import Crossref, OpenAlex, Wikipedia, crossref_lookup  # noqa: E402
+from ure.providers import Wikipedia, crossref_lookup, default_providers  # noqa: E402
 from ure import textutil  # noqa: E402
 
-QUERY = "sleep deprivation memory"
+SAMPLES = {
+    "Mwmbl": "church leadership", "Wikisource": "bible faith", "Europe PMC": "sleep memory",
+    "World Bank": "Nigeria inflation", "BBC News": "news", "Al Jazeera": "news", "GDELT": "football",
+}
 failures = 0
 
 
@@ -27,14 +30,15 @@ def check(name, fn):
 
 s = Settings()
 f = Fetcher(s)
-print(f"User agent sent: {s.user_agent}")
-if not s.contact_email:
+providers = default_providers(s)
+enabled = {p.name for p in providers}
+if not s.contact_email and enabled & {"OpenAlex", "Crossref"}:
     print("Note: URE_CONTACT_EMAIL is not set. OpenAlex and Crossref give faster, more reliable service when you identify yourself.\n")
 
 
 def provider(p):
     def run():
-        got = p.search(f, QUERY, 5)
+        got = p.search(f, SAMPLES.get(p.name, "sleep deprivation memory"), 5)
         if not got:
             return False, "no results parsed"
         c = got[0]
@@ -43,7 +47,7 @@ def provider(p):
     return run
 
 
-for p in (OpenAlex(), Crossref(), Wikipedia()):
+for p in providers:
     check(f"{p.name} search", provider(p))
 
 
@@ -73,10 +77,15 @@ def private_refused():
     return (not r.ok), r.reason
 
 
-check("Wikipedia full article text", wiki_full)
-check("Crossref DOI lookup (known DOI)", doi)
-check("Crossref DOI lookup (unknown DOI)", doi_missing)
-check("Guarded page fetch and robots.txt", page)
+if not providers:
+    print("FAIL  No search providers enabled.")
+    failures += 1
+if "Wikipedia" in enabled:
+    check("Wikipedia full article text", wiki_full)
+    check("Guarded page fetch and robots.txt", page)
+if "Crossref" in enabled:
+    check("Crossref DOI lookup (known DOI)", doi)
+    check("Crossref DOI lookup (unknown DOI)", doi_missing)
 check("Private address is refused", private_refused)
-print("\n" + ("All checks passed." if not failures else f"{failures} check(s) failed. Send me this output."))
+print("\n" + ("All checks passed." if not failures else f"{failures} check(s) failed. Other providers can still return results."))
 sys.exit(1 if failures else 0)

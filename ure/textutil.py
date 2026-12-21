@@ -28,10 +28,14 @@ NEGATIONS = {"not", "no", "never", "none", "neither", "nor", "cannot", "without"
 
 
 def tokens(text):
+    text = re.sub(r"\bS\s*&\s*P\s*500\b", "SP500", text or "", flags=re.I)
     return [w.lower().replace("\u2019", "'") for w in _WORD.findall(text or "")]
 
 
 def stem(w):
+    w = w.removesuffix("'s")
+    if w in {"news", "tennis", "economics", "series", "physics", "analysis", "business"}:
+        return w
     if len(w) > 5 and w.endswith("ies"):
         return w[:-3] + "y"
     if len(w) > 5 and w.endswith("ing"):
@@ -56,6 +60,18 @@ def content_terms(text):
             continue
         out.append(stem(w))
     return out
+
+
+TIME_TERMS = frozenset(content_terms("recent latest today news current currently tonight yesterday headlines live updates breaking"))
+
+
+def current_terms(text):
+    """Keep the subject of a news request without requiring relative time phrases."""
+    subject = re.sub(r"\b(?:this (?:week|month|year|season)|as of)\b", " ", text, flags=re.I)
+    terms = set(content_terms(subject))
+    if terms & {"news", "headline"}:
+        terms -= {"top", "biggest", "major"}
+    return terms - TIME_TERMS
 
 
 def term_set(text):
@@ -143,19 +159,36 @@ def registered_domain(url_or_host):
     return ".".join(parts[-2:]) if len(parts) >= 2 else host
 
 
-def html_to_paragraphs(raw):
+def html_to_paragraphs(raw, metadata=None):
     """Return (title, paragraphs) from HTML bytes or text."""
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(raw, "html.parser")
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    if metadata is not None:
+        for selector in ('meta[property="article:published_time"]', 'meta[itemprop="datePublished"]',
+                         'meta[name="datePublished"]', 'time[itemprop="datePublished"]'):
+            tag = soup.select_one(selector)
+            if tag:
+                metadata["published"] = tag.get("content") or tag.get("datetime") or ""
+                if metadata["published"]:
+                    break
     for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "svg", "iframe", "button"]):
         tag.decompose()
     root = soup.find("article") or soup.find("main") or soup.body or soup
+    # Some publishers add a screen-reader announcement to external links.
+    for label in root.select("a span"):
+        if label.get_text(strip=True).lower() in {", external", ", external link"}:
+            label.decompose()
     seen, paras = set(), []
     for el in root.find_all(["p", "li", "blockquote"]):
+        if el.name == "li" and el.find("a") and len(el.find("a").get_text(strip=True)) > len(el.get_text(strip=True)) * .55:
+            continue
         txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True))
-        if len(txt) >= 60 and txt not in seen:
+        txt = re.sub(r" +([,.!?;)])", r"\1", txt).replace("( ", "(")
+        if re.search(r"^(?:sign (?:up|in) |subscribe |accept (?:all )?cookies|get .{1,60} sent straight to )", txt, re.I):
+            continue
+        if len(txt) >= 50 and txt not in seen:
             seen.add(txt)
             paras.append(txt)
     return title, paras

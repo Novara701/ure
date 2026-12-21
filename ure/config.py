@@ -60,11 +60,14 @@ class Settings:
         self.max_query_chars = 500
         self.pace_seconds = 0.4
         self.backoff = 1.0
+        self.brave_key = _env("URE_BRAVE_API_KEY")
+        self.searxng_url = _env("URE_SEARXNG_URL").rstrip("/")
+        self.openalex_key = _env("URE_OPENALEX_API_KEY")
         self.llm_base_url = _env("URE_LLM_BASE_URL").rstrip("/")
         self.llm_model = _env("URE_LLM_MODEL")
         self.llm_key = _env("URE_LLM_KEY")
         self.llm_label = _env("URE_LLM_LABEL") or self.llm_model
-        self.legal_date = "21 November 2026"
+        self.legal_date = "21 December 2026"
         self.disabled_providers = {p.strip() for p in _env("URE_DISABLE_PROVIDERS").split(",") if p.strip()}
         self.modes = {k: dict(v) for k, v in BASE_MODES.items()}
         for key, cfg in self.modes.items():

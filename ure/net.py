@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass
+from xml.etree import ElementTree
 from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -35,6 +36,7 @@ class FetchResult:
     text: str = ""
     final_url: str = ""
     title: str = ""
+    published: str = ""
 
 
 @dataclass
@@ -60,18 +62,26 @@ class Fetcher:
         self._robots = {}
         self._lock = threading.Lock()
         self._last = {}
+        self._limited_until = {}
 
     # provider APIs
-    def get_json(self, url, params=None, ttl=86400):
+    def get_json(self, url, params=None, ttl=86400, *, headers=None, attempts=3, interval=0):
+        # Never forward authentication headers to a redirect target.
         key = hashlib.sha256((url + json.dumps(params or {}, sort_keys=True)).encode()).hexdigest()
         if self.db is not None:
             cached = self.db.cache_get(key, ttl)
             if cached:
                 return json.loads(cached)
+        host = urlparse(url).hostname
         last = None
-        for attempt in range(3):
+        for attempt in range(attempts):
+            self._check_limit(host)
+            self._pace(host, interval)
+            # A concurrent request may have been throttled while this one waited.
+            self._check_limit(host)
             try:
-                r = self.session.get(url, params=params, timeout=self.s.http_timeout, headers={"Accept": "application/json"})
+                r = self.session.get(url, params=params, timeout=self.s.http_timeout, allow_redirects=False,
+                                     headers={"Accept": "application/json", **(headers or {})})
             except requests.RequestException as e:
                 last = ProviderError(f"{type(e).__name__}")
             else:
@@ -83,12 +93,48 @@ class Fetcher:
                     if self.db is not None:
                         self.db.cache_put(key, json.dumps(data))
                     return data
-                if r.status_code in (429, 500, 502, 503, 504):
+                if r.status_code == 429:
+                    retry = r.headers.get("Retry-After", "")
+                    seconds = max(1, int(retry)) if retry.isdecimal() and len(retry) <= 8 else 60
+                    with self._lock:
+                        self._limited_until[host] = max(self._limited_until.get(host, 0), time.monotonic() + seconds)
+                    raise ProviderError("HTTP 429", 429)
+                if r.status_code in (500, 502, 503, 504):
                     last = ProviderError(f"HTTP {r.status_code}", r.status_code)
                 else:
                     raise ProviderError(f"HTTP {r.status_code}", r.status_code)
-            time.sleep(min(self.s.backoff * (2 ** attempt), 4) if self.s.backoff else 0)
+            if attempt + 1 < attempts and self.s.backoff:
+                time.sleep(min(self.s.backoff * (2 ** attempt), 4))
         raise last or ProviderError("no response")
+
+    def _check_limit(self, host):
+        with self._lock:
+            if self._limited_until.get(host, 0) > time.monotonic():
+                raise ProviderError("temporarily rate limited (HTTP 429)", 429)
+
+    def get_feed(self, url, ttl=300):
+        """Fetch a fixed public RSS endpoint. Filter it locally, without sending the question."""
+        key = "feed:" + url
+        cached = self.db.cache_get(key, ttl) if self.db else None
+        if cached:
+            return json.loads(cached)
+        raw = self._guarded_get(url, 1024 * 1024, accept="application/rss+xml,application/xml,text/xml")
+        if not raw.ok or raw.truncated:
+            raise ProviderError(raw.reason or "feed too large", raw.status)
+        xml = raw.body.decode("utf-8-sig", "replace")
+        if "<!DOCTYPE" in xml.upper():
+            raise ProviderError("unsupported feed format")
+        try:
+            channel = ElementTree.fromstring(xml).find("channel")
+        except ElementTree.ParseError as exc:
+            raise ProviderError("invalid news feed") from exc
+        if channel is None:
+            raise ProviderError("missing feed channel")
+        items = [{key: item.findtext(key) or "" for key in ("title", "link", "description", "pubDate")}
+                 for item in channel.findall("item")[:200]]
+        if self.db:
+            self.db.cache_put(key, json.dumps(items))
+        return items
 
     # arbitrary pages
     @staticmethod
@@ -108,23 +154,28 @@ class Fetcher:
                 return False
         return True
 
-    def _pace(self, host):
-        if not self.s.pace_seconds:
+    def _pace(self, host, interval=0):
+        interval = max(interval, self.s.pace_seconds)
+        if not interval:
             return
         with self._lock:
             now = time.monotonic()
-            wait = self._last.get(host, 0) + self.s.pace_seconds - now
-            self._last[host] = max(now, self._last.get(host, 0) + self.s.pace_seconds)
+            wait = self._last.get(host, 0) + interval - now
+            self._last[host] = max(now, self._last.get(host, 0) + interval)
         if wait > 0:
             time.sleep(wait)
 
     def _guarded_get(self, url, max_bytes, check_robots=True, accept="text/html,application/pdf;q=0.9,*/*;q=0.1"):
         current, hops = url, 0
         while True:
-            p = urlparse(current)
-            if p.scheme not in ("http", "https") or not p.hostname:
+            try:
+                p = urlparse(current)
+                port = p.port
+            except ValueError:
+                return _Raw(False, "the address is invalid")
+            if p.scheme not in ("http", "https") or not p.hostname or p.username is not None or "\\" in p.netloc:
                 return _Raw(False, "the address is not a web page")
-            if p.port and p.port not in (80, 443):
+            if port is not None and port not in (80, 443):
                 return _Raw(False, "the address uses an unusual port")
             if not self._public(p.hostname):
                 return _Raw(False, "the address does not resolve to a public server")
@@ -204,6 +255,7 @@ class Fetcher:
             return FetchResult(False, raw.reason, raw.status, final_url=raw.final_url)
         ctype = raw.ctype
         body = raw.body
+        metadata = {}
         if ctype == "application/pdf" or body[:5] == b"%PDF-":
             if raw.truncated:
                 return FetchResult(False, "the PDF is too large to read", raw.status, final_url=raw.final_url)
@@ -216,7 +268,7 @@ class Fetcher:
         elif ctype in ("text/html", "application/xhtml+xml", "") or ctype.startswith("text/html"):
             if len(body) > MAX_HTML:
                 body = body[:MAX_HTML]
-            title, paras = textutil.html_to_paragraphs(body)
+            title, paras = textutil.html_to_paragraphs(body, metadata)
             kind = "html"
         elif ctype == "text/plain":
             text = body[:MAX_HTML].decode("utf-8", "replace")
@@ -227,4 +279,4 @@ class Fetcher:
         text = "\n".join(paras)[:MAX_TEXT_CHARS]
         if len(text) < MIN_READABLE or textutil.readable_ratio(text) < 0.7:
             return FetchResult(False, "the page has no readable text", raw.status, final_url=raw.final_url)
-        return FetchResult(True, "", raw.status, kind, text, raw.final_url, title)
+        return FetchResult(True, "", raw.status, kind, text, raw.final_url, title, metadata.get("published", ""))

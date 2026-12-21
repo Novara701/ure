@@ -2,7 +2,32 @@
 
 Ask a question, get a report where every passage links to the source it was copied from, and every source carries a label that says what could be confirmed about it.
 
-This build searches OpenAlex, Crossref and Wikipedia. It needs no API key and uses no language model. A model can be added later through one slot (see below).
+U-R-E chooses from ten default providers for each question. You can start without an API key. An optional language model can summarize retrieved passages.
+
+## What it searches
+
+| Question | Sources |
+| --- | --- |
+| General web and background | Mwmbl and Wikipedia, plus Brave Search and SearXNG when configured |
+| Academic research | OpenAlex and Crossref, plus Europe PMC for science and health |
+| Religion, law and history | Wikisource for primary texts alongside general and scholarly results |
+| News and sports | GDELT, BBC News world, business and sports feeds, and Al Jazeera |
+| Economic indicators | World Bank annual GDP, GDP growth, GDP per capita, inflation, unemployment and population series |
+
+For example, try “What does the Bible say about church leadership?”, “Latest football news” or “Compare inflation in Nigeria and Ghana from 2018 to 2023”. The World Bank lookup supports up to four named countries and two indicators. Without a year it requests five recent nonempty annual values. Open the source or export the report to see longer series.
+
+Search planning uses English keywords. The engine merges duplicate links and DOIs and favors relevant, diverse sources. Deep and Extensive modes can follow up on recurring phrases and topics. Search previews help choose pages and plan searches. Findings come from retrieved text, provider abstracts or direct data records. The Scope section lists result counts, selected sources and failures by provider.
+
+Coverage depends on the indexes, access rules and time budget. Reports are snapshots. They cannot guarantee complete web coverage, live scores or real-time market prices.
+
+## Optional search services
+
+Set environment variables before starting the server, then restart it when they change. Keep credentials server-side.
+
+- Set `URE_BRAVE_API_KEY` for [Brave Search](https://api-dashboard.search.brave.com/documentation/services/web-search).
+- Set `URE_SEARXNG_URL` to the base URL of a trusted [SearXNG instance](https://docs.searxng.org/dev/search_api) with JSON output enabled. Omit the final `/search`. This service may forward search terms to its configured engines.
+- Set `URE_OPENALEX_API_KEY` if you have an OpenAlex key.
+- Use `URE_DISABLE_PROVIDERS` for a comma-separated list of names as shown on the home page. For example, `URE_DISABLE_PROVIDERS="GDELT,BBC News"` turns off both providers. Names are case-insensitive.
 
 ## Run it on your phone (Termux)
 
@@ -17,7 +42,7 @@ This build searches OpenAlex, Crossref and Wikipedia. It needs no API key and us
 
 Open http://127.0.0.1:8000 in the phone's browser.
 
-`live_check.py` matters. It was not possible to reach the real APIs while this was built, so the providers were tested against responses written from their documented formats. If any line says FAIL, send me the output.
+The live check sends sample queries to the enabled providers. It returns a nonzero status if any check fails. A timeout or rate limit can affect a single service while other providers still work.
 
 ## Before it goes public
 
@@ -27,7 +52,7 @@ Open http://127.0.0.1:8000 in the phone's browser.
        URE_CONTACT_EMAIL=you@example.com
        URE_GOVERNING_LAW="the country or state whose law applies"   # optional
 
-2. **Have the legal pages reviewed.** They describe what the app really does (one cookie, saved research kept for 90 days, search terms sent to the three providers, nothing else). A lawyer should still read them for your jurisdiction.
+2. **Have the legal pages reviewed.** They describe what the app really does (one cookie, saved research kept for 90 days by default, search terms sent to selected services). A lawyer should still read them for your jurisdiction.
 3. **Make the log claim true.** The Privacy page says server access logs are kept for `URE_LOG_RETENTION_DAYS` (default 30). Configure your web server's log rotation to match.
 4. **Custom domain.** Buy a domain, point its A record at your server, and put a reverse proxy in front. With Caddy, which gets the HTTPS certificate for you:
 
@@ -79,7 +104,9 @@ The suite covers the pipeline, source labels, network guards, web routes, form c
     run.py                  start the app
     ure/web.py              routes, cookies, CSRF, rate limits, live events
     ure/pipeline.py         plan, search, retrieve, verify, compare, write
-    ure/providers.py        OpenAlex, Crossref, Wikipedia
+    ure/providers.py        general web, news, primary texts and academic search
+    ure/indicators.py       World Bank series and country matching
+    ure/search.py           provider selection, search limits and source ranking
     ure/net.py              guarded fetching: public addresses only, robots.txt, size limits
     ure/verify.py           labels and the rules behind them
     ure/analyze.py          clustering, independence, possible disagreements
@@ -90,4 +117,4 @@ The suite covers the pipeline, source labels, network guards, web routes, form c
 
 ## Not done yet
 
-Following reference lists inside papers, other languages, accounts, sharing, collaboration, the Brave search provider, and a model-written analysis beyond the short summary. Retrieved sources that sit behind paywalls or logins are not read; their abstracts are used when a provider supplies one.
+Following reference lists inside papers, other languages, accounts, sharing, collaboration, and a model-written analysis beyond the short summary. Retrieved sources that sit behind paywalls or logins are not read; their abstracts are used when a provider supplies one.

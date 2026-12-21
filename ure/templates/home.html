@@ -14,7 +14,7 @@
   <div class="hero stagger">
     <p class="kicker">Universal Research Engine</p>
     <h1>Research a <em>question.</em></h1>
-    <p class="lede">Explore scholarly papers and reference articles in one report. <br>Every claim links to its source.</p>
+    <p class="lede">Search across the web, academic papers and news in one report. <br>Every claim links to its source.</p>
     {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
     <form class="ask" method="post" action="/research">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -39,19 +39,21 @@
       <span>Try asking</span>
       {% for glyph, label, short, example in [
         ('moon', 'Sleep and memory', 'Sleep', 'How does sleep affect memory consolidation?'),
-        ('planet', 'Life on Mars', 'Life on Mars', 'What evidence is there for past life on Mars?'),
-        ('dna', 'Gene editing', 'CRISPR', 'How does CRISPR gene editing work?')
+        ('planet', 'Football news', 'Football', 'What is the latest football news?'),
+        ('history', 'Nigeria inflation', 'Inflation', 'How has inflation changed in Nigeria?')
       ] %}
       <button type="button" data-example="{{ example }}">{{ icon(glyph) }}<span class="long-label">{{ label }}</span><span class="short-label">{{ short }}</span></button>
       {% endfor %}
     </div>
     {% if providers %}
     <section class="providers" aria-label="Search providers">
-      <p>Searches across</p>
+      <p>Search providers</p>
       <div>
-        {% for p in providers %}
-        <a class="provider {{ p.name|lower }}" href="#providers">
-          {% if p.name == 'OpenAlex' %}
+        {% for p in providers[:4] %}
+        <a class="provider {{ p.name|lower|replace(' ', '-') }}" href="#providers">
+          {% if p.name == 'Mwmbl' %}
+          {{ icon('planet') }}
+          {% elif p.name == 'OpenAlex' %}
           <svg viewBox="0 0 32 32" aria-hidden="true"><g fill="currentColor">{% for x,y in [(16,5),(6.5,10.5),(25.5,10.5),(6.5,21.5),(25.5,21.5),(16,27),(16,16)] %}<circle cx="{{ x }}" cy="{{ y }}" r="4.6"/>{% endfor %}</g></svg>
           {% elif p.name == 'Crossref' %}
           <svg viewBox="0 0 24 28" aria-hidden="true" fill="currentColor"><path d="M1 1 23 6v7L1 8zM1 14l22 5v7L1 21z"/><path d="M1 14l22-8v7L1 21z" opacity=".6"/></svg>
@@ -59,6 +61,7 @@
           {{ p.name }}
         </a>
         {% endfor %}
+        {% if providers|length > 4 %}<a class="more-providers" href="#providers">+{{ providers|length - 4 }} more</a>{% endif %}
       </div>
     </section>
     {% endif %}
@@ -89,7 +92,7 @@
         <div><dt>{{ p.name }}</dt><dd>{{ p.role }}</dd></div>
         {% endfor %}
       </dl>
-      <p class="honest">Results depend on what these providers index and which articles U-R-E can access.</p>
+      <p class="honest">U-R-E selects providers for each question. Coverage depends on their indexes and what it can read.</p>
       <a class="method-link" href="/method">Read the method {{ icon('arrow') }}</a>
     </section>
     <section>

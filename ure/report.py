@@ -97,12 +97,27 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, generat
     if not sources:
         gaps.append("No sources were retrieved, so there are no findings.")
 
+    coverage = [
+        {"name": name, "searches": stats["searches"].get(name, 0), "failed": stats["search_failures"].get(name, 0),
+         "returned": stats["by_provider"].get(name, 0), "selected": stats["selected_by_provider"].get(name, 0)}
+        for name in sorted(set(stats["searches"]) | set(stats["search_failures"]))
+    ]
+    answered = ", ".join(p["name"] for p in coverage if p["searches"])
+    dated = [s for s in sources if s.get("published") and s["findings"]]
+    freshness = ""
+    if an["needs_current"]:
+        cutoff = (now.date() - datetime.timedelta(days=7)).isoformat()
+        if not any(cutoff <= s["published"] <= now.date().isoformat() for s in dated):
+            freshness = "No cited passage has a confirmed publication date within the past week. Check the original dates before relying on these results."
+        else:
+            freshness = "This is a snapshot. Dates refer to publication, and events may have changed since then."
     limitations = [
         ("This report is extractive. Every passage is copied from a retrieved source." +
          (f" A short summary was written by a language model ({generated['model']}) from those passages and is labelled as such."
           if generated else " No text was written by a language model.")),
         "Labels show what U-R-E could confirm with automatic checks. They do not say whether a claim is true.",
-        "Search covers OpenAlex, Crossref and Wikipedia, in English. It does not cover the whole web.",
+        f"Search providers that answered: {answered}. Coverage depends on their indexes and is not exhaustive.",
+        "Search previews and news headlines are discovery aids. Only retrieved passages and direct indicator records are evidence.",
         "Pages that disallow automated access, need a login, or sit behind a paywall are not retrieved. When a provider supplied an abstract, the abstract is used and the source is labelled Partially verified at best.",
         "Disagreement detection compares dates, figures and negation between sentences. It misses disagreements put in other words and can flag ones that are not real.",
         "Independence between sources is estimated from publisher, domain and text overlap.",
@@ -114,7 +129,7 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, generat
         "generated_at": now.isoformat(timespec="seconds"),
         "scope": {
             "subject_area": an["discipline"], "intent": an["intent"], "compare": an["compare"],
-            "needs_current": an["needs_current"],
+            "needs_current": an["needs_current"], "freshness": freshness,
             "directions": [{"id": d["id"], "label": d["label"], "queries": d["queries"]} for d in directions],
             "rounds": stats.get("rounds", 0),
         },
@@ -124,6 +139,7 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, generat
         "status_counts": {k: counts.get(k, 0) for k in verify.STATUSES},
         "sources": sources, "findings": [_card(f) for f in findings],
         "method": {
+            "coverage": coverage,
             "searches": stats.get("searches", {}), "failures": stats.get("search_failures", {}),
             "results": stats.get("results", 0), "unique": stats.get("unique", 0), "kept": stats.get("kept", 0),
             "fetch_attempts": stats.get("fetch_attempts", 0), "fetch_ok": stats.get("fetch_ok", 0),
@@ -145,7 +161,9 @@ def _ref_line(s):
     bits = []
     if s.get("authors"):
         bits.append(", ".join(s["authors"][:4]) + (" and others" if len(s["authors"]) > 4 else ""))
-    if s.get("year"):
+    if s.get("published"):
+        bits.append(f"({s['published']})")
+    elif s.get("year"):
         bits.append(f"({s['year']})")
     bits.append(s["title"] + ".")
     if s.get("venue"):
@@ -155,8 +173,25 @@ def _ref_line(s):
     return " ".join(bits)
 
 
+def _data_lines(rep):
+    for s in rep["sources"]:
+        if s.get("observations"):
+            values = ", ".join(f"{v['year']}: {v['value']}" for v in s["observations"])
+            yield f"{s['title']} [{s['sid']}]. {values}"
+
+
+def _coverage_lines(rep):
+    for row in rep["method"].get("coverage", []):
+        yield (f"{row['name']} returned {row['returned']} results. "
+               f"Selected sources: {row['selected']}. Failed searches: {row['failed']}.")
+
+
 def render_markdown(rep):
-    L = [f"# {rep['query']}", "", f"{rep['mode_label']}, {rep['generated_at'][:10]}. {len(rep['sources'])} sources retrieved.", ""]
+    L = [f"# {rep['query']}", "", f"{rep['mode_label']}, {rep['generated_at'][:10]}. {len(rep['sources'])} sources selected.", ""]
+    if rep["scope"].get("freshness"):
+        L += [rep["scope"]["freshness"], ""]
+    if any(s.get("observations") for s in rep["sources"]):
+        L += ["## Annual data", ""] + list(_data_lines(rep)) + [""]
     if rep.get("generated_summary"):
         L += ["## Summary", "", rep["generated_summary"]["text"], "", f"_Written by a language model ({rep['generated_summary']['model']}) from the passages below. Check each claim against its source._", ""]
     if rep["key_findings"]:
@@ -182,6 +217,8 @@ def render_markdown(rep):
             L += [f"- {d['kind']}", f"  - \"{d['a']['text']}\" [{d['a']['sid']}]", f"  - \"{d['b']['text']}\" [{d['b']['sid']}]"]
     else:
         L.append("None were flagged by the automatic comparison. That does not prove there are none.")
+    if rep["method"].get("coverage"):
+        L += ["", "## Provider coverage", ""] + [f"- {line}" for line in _coverage_lines(rep)]
     L += ["", "## Gaps and limitations", ""] + [f"- {g}" for g in rep["gaps"]] + [f"- {x}" for x in rep["limitations"]]
     L += ["", "## Sources", ""]
     for s in rep["sources"]:
@@ -236,7 +273,12 @@ def render_pdf(rep):
     def P(text, style=body):
         return Paragraph(escape(_safe(text)), style)
 
-    story = [P(rep["query"], h1), P(f"{rep['mode_label']}, {rep['generated_at'][:10]}. {len(rep['sources'])} sources retrieved.", small)]
+    story = [P(rep["query"], h1), P(f"{rep['mode_label']}, {rep['generated_at'][:10]}. {len(rep['sources'])} sources selected.", small)]
+    if rep["scope"].get("freshness"):
+        story.append(P(rep["scope"]["freshness"], small))
+    if any(s.get("observations") for s in rep["sources"]):
+        story.append(P("Annual data", h2))
+        story.extend(P(line) for line in _data_lines(rep))
     if rep.get("generated_summary"):
         story += [P("Summary", h2), P(rep["generated_summary"]["text"]),
                   P(f"Written by a language model ({rep['generated_summary']['model']}) from the passages below. Check each claim against its source.", small)]
@@ -257,6 +299,9 @@ def render_pdf(rep):
             story += [P(d["kind"], small), P(f"\"{d['a']['text']}\" [{d['a']['sid']}]"), P(f"\"{d['b']['text']}\" [{d['b']['sid']}]")]
     else:
         story.append(P("None were flagged by the automatic comparison. That does not prove there are none.", small))
+    if rep["method"].get("coverage"):
+        story.append(P("Provider coverage", h2))
+        story.extend(P(line, small) for line in _coverage_lines(rep))
     story.append(P("Gaps and limitations", h2))
     for x in rep["gaps"] + rep["limitations"]:
         story.append(P(x))

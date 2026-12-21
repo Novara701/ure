@@ -10,7 +10,11 @@
 <div class="finding">
   <div class="ftext">
     <p class="passage">{{ f.text }}</p>
-    <div class="fmeta">{{ STRENGTH[f.strength] }}{% if f.independent > 1 %}. {{ f.independent }} independent sources{% endif %}.
+    <div class="fmeta">
+      {% if src[f.sid].type == 'News article' %}
+      {{ src[f.sid].publisher }} · {{ src[f.sid].published or 'Publication date unknown' }} ·
+      {% endif %}
+      {{ STRENGTH[f.strength] }}{% if f.independent > 1 %}. {{ f.independent }} independent sources{% endif %}.
       <form class="inline" method="post" action="/research">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="parent" value="{{ run.id }}">

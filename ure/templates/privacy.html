@@ -22,7 +22,7 @@
 
   <h2>Where your question goes</h2>
   <ul class="plainlist">
-    <li><strong>Search providers.</strong> Search terms taken from your question are sent to OpenAlex, Crossref and Wikipedia (run by the Wikimedia Foundation). They receive the server's address, not yours. Each has its own privacy policy.</li>
+    <li><strong>Search providers.</strong> Search terms or identifiers derived from your question may go to the enabled providers for that topic. These include {{ providers|map(attribute='name')|join(', ') or 'no active providers' }}. Publisher news feeds are downloaded and searched locally. A configured SearXNG service can forward terms to its own search engines. Providers see the server's address and have their own privacy policies.</li>
     <li><strong>Publishers and websites.</strong> To read a source, the server requests its web address. Those sites see the server's address. They do not receive your question.</li>
     <li><strong>Language model.</strong> {% if llm_enabled %}This server can send your question and passages taken from sources to a language model service ({{ llm_label }}) to write a short summary. That service has its own privacy policy.{% else %}This server does not use a language model, so nothing is sent to one.{% endif %}</li>
   </ul>
