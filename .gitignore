@@ -1,5 +1,6 @@
 # Local research, SQLite files and signing keys
 /data/
+/output/pdf/
 *.db
 *.db-shm
 *.db-wal

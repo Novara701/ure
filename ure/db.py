@@ -78,6 +78,15 @@ class DB:
             "UPDATE runs SET report=?, stats=? WHERE id=?", (json.dumps(report), json.dumps(stats), run_id)
         )
 
+    def recent_report(self, row):
+        """Reuse only a visitor's own completed work. Deleting the run deletes this cache too."""
+        saved = self.conn().execute(
+            "SELECT report FROM runs WHERE uid=? AND query=? AND mode=? AND status='done' "
+            "AND finished>? AND report IS NOT NULL ORDER BY finished DESC LIMIT 1",
+            (row["uid"], row["query"], row["mode"], time.time() - 3600),
+        ).fetchone()
+        return json.loads(saved["report"]) if saved else None
+
     def list_runs(self, uid, limit=100):
         rows = self.conn().execute(
             "SELECT id, parent_id, query, mode, status, created, finished FROM runs WHERE uid=? ORDER BY created DESC LIMIT ?",

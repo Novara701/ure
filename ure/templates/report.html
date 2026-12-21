@@ -38,7 +38,7 @@
         {% if rep.writeup %}
         {% set article = rep.writeup %}
         <div class="writeup">
-          <h2 class="answer-label">{{ 'Answer' if article.kind in ('model', 'data') else 'Evidence brief' }}</h2>
+          <h2 class="answer-label">{{ 'Short answer' if article.kind in ('model', 'data') else 'Evidence brief' }}</h2>
           <p class="lead-answer">{{ article.answer|cites }}</p>
           {% if rep.scope.freshness %}<p class="date-note">{{ rep.scope.freshness }}</p>{% endif %}
           {% for part in article.sections %}
@@ -47,7 +47,7 @@
             {% for paragraph in part.paragraphs %}<p class="passage">{{ paragraph|cites }}</p>{% endfor %}
           </section>
           {% endfor %}
-          <p class="writer-note">{% if article.model %}Written by a language model ({{ article.model }}). {% endif %}{{ article.note }}</p>
+          <p class="writer-note">{% if article.reused %}The same evidence supported your recent answer, so U-R-E reused it. {% endif %}{% if article.model %}Written by a language model ({{ article.model }}). {% endif %}{{ article.note }}</p>
         </div>
         {% else %}
         <h2>Summary</h2>
@@ -228,6 +228,9 @@
           <div><dt>DOI checks at Crossref</dt><dd>{{ rep.method.doi_checks.confirmed }} confirmed, {{ rep.method.doi_checks.mismatch }} mismatched, {{ rep.method.doi_checks.not_found }} not found, {{ rep.method.doi_checks.unchecked }} not checked</dd></div>
           <div><dt>Rounds</dt><dd>{{ rep.method.rounds }}{% if rep.method.stopped %}. Stopped because {{ rep.method.stopped }}{% endif %}</dd></div>
           <div><dt>Limits for this mode</dt><dd>Up to {{ rep.method.fetch_limit }} sources with a search budget of {{ rep.method.budget }} seconds. Writing time is separate.</dd></div>
+          {% if rep.method.research_seconds is defined and rep.method.research_seconds is not none %}
+          <div><dt>Time spent</dt><dd>{{ rep.method.research_seconds }} seconds researching and {{ rep.method.writing_seconds }} seconds writing</dd></div>
+          {% endif %}
           <div><dt>Language model</dt><dd>{{ rep.method.model if rep.method.model else 'Not used' }}</dd></div>
         </dl>
         {% if log_lines %}

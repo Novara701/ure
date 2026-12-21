@@ -32,6 +32,9 @@ class Candidate:
     published: str = ""
     observations: list = field(default_factory=list)
     abstract_provider: str = ""
+    title_confirmed: bool = False
+    focus: str = ""
+    focus_direction: str = ""
 
     def key(self):
         if self.doi:
@@ -97,7 +100,7 @@ class OpenAlex:
             params["mailto"] = fetcher.s.contact_email
         if fetcher.s.openalex_key:
             params["api_key"] = fetcher.s.openalex_key
-        data = fetcher.get_json(self.base, params)
+        data = fetcher.get_json(self.base, params, attempts=1)
         return self.parse(data)
 
     def parse(self, data):
@@ -141,7 +144,7 @@ class Crossref:
         }
         if fetcher.s.contact_email:
             params["mailto"] = fetcher.s.contact_email
-        return self.parse(fetcher.get_json(self.base, params))
+        return self.parse(fetcher.get_json(self.base, params, attempts=1))
 
     def parse(self, data):
         out = []
@@ -180,7 +183,7 @@ class Wikipedia:
             "gsrlimit": min(limit, 10), "prop": "extracts|info", "exintro": "1", "explaintext": "1", "exlimit": "max",
             "inprop": "url", "redirects": "1",
         }
-        return self.parse(fetcher.get_json(self.api, params))
+        return self.parse(fetcher.get_json(self.api, params, attempts=1))
 
     def parse(self, data):
         pages = ((data or {}).get("query") or {}).get("pages") or []
@@ -205,7 +208,7 @@ class Wikipedia:
             "action": "query", "format": "json", "formatversion": "2", "prop": "extracts", "explaintext": "1",
             "exsectionformat": "plain", "titles": title, "redirects": "1",
         }
-        data = fetcher.get_json(self.api, params)
+        data = fetcher.get_json(self.api, params, attempts=1)
         pages = ((data or {}).get("query") or {}).get("pages") or []
         for p in pages:
             if p.get("extract"):
@@ -352,7 +355,7 @@ class Wikisource(WebSearch):
     def search(self, fetcher, query, limit):
         params = {"action": "query", "format": "json", "list": "search", "srsearch": query,
                   "srlimit": limit, "srnamespace": 0, "srprop": "snippet"}
-        data = fetcher.get_json(self.base, params)
+        data = fetcher.get_json(self.base, params, attempts=1)
         rows = []
         for item in (data.get("query") or {}).get("search", []):
             title = item.get("title")
@@ -364,7 +367,7 @@ class Wikisource(WebSearch):
     def full_text(self, fetcher, title):
         params = {"action": "query", "format": "json", "formatversion": "2", "prop": "extracts",
                   "explaintext": 1, "exsectionformat": "plain", "titles": title, "redirects": 1}
-        data = fetcher.get_json(self.base, params)
+        data = fetcher.get_json(self.base, params, attempts=1)
         for page in (data.get("query") or {}).get("pages", []):
             if page.get("extract"):
                 return page["extract"][:60000]

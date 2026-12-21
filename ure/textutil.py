@@ -20,7 +20,7 @@ FILLER = frozenset(
 _WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)?", re.U)
 _ABBR = {
     "dr", "mr", "mrs", "ms", "prof", "sr", "jr", "st", "vs", "etc", "e.g", "i.e", "fig", "no", "vol", "al",
-    "inc", "ltd", "co", "u.s", "u.k", "approx", "ca", "cf", "pp", "ed", "eds",
+    "inc", "ltd", "co", "u.s", "u.k", "approx", "ca", "fl", "diod", "cf", "pp", "ed", "eds",
 }
 _YEAR = re.compile(r"\b(1[0-9]{3}|20[0-9]{2})\b")
 _NUMBER = re.compile(r"\b\d[\d,]*(?:\.\d+)?%?")
@@ -84,7 +84,7 @@ def split_sentences(text):
     for m in re.finditer(r"[.!?][\"'\u201d\u2019)\]]*\s+(?=[\"'\u201c\u2018(\[]?[A-Z0-9])", text):
         end = m.end()
         chunk = text[start:end].strip()
-        last = chunk.rstrip(".!?\"'\u201d\u2019)] ").rsplit(" ", 1)[-1].lower().rstrip(".")
+        last = chunk.rstrip(".!?\"'\u201d\u2019)] ").rsplit(" ", 1)[-1].lower().strip("(.")
         if last in _ABBR or re.fullmatch(r"[a-z]", last or "x"):
             continue
         out.append(chunk)

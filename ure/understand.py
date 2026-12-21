@@ -4,7 +4,7 @@ import datetime
 import re
 from collections import Counter
 
-from . import textutil
+from . import comparison, textutil
 
 LEAD_INS = [
     (r"^(?:please\s+)?(?:tell|give|write|narrate)(?: me)? (?:the |a )?(?:story|narrative|history) (?:of|behind|about)\s+", "story"),
@@ -101,6 +101,7 @@ def analyze(query):
         "query": original, "subject": subject, "search_text": search_text, "terms": sorted(set(terms)),
         "intent": intent, "discipline": best, "discipline_hits": best_hits, "compare": compare,
         "story": story, "needs_current": current,
+        "ranking": comparison.criterion(original, subject) if not compare else None,
         "headlines": current and (not terms or bool(stems & {"news", "headline", "break", "update"})),
     }
 
@@ -130,6 +131,10 @@ def plan(an, cfg, exclude=()):
             recent = f"{st} updates"
         dirs.append(_direction(n, "Recent developments", [recent], ["recent", "new", year]))
         n += 1
+    if an.get("ranking"):
+        for label, query in comparison.facets(an["ranking"]):
+            dirs.append(_direction(n, label, [query], textutil.content_terms(query)))
+            n += 1
     for label, suffix in FACETS[an["discipline"]]:
         if len(dirs) >= cfg["directions"]:
             break

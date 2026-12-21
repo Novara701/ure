@@ -5,7 +5,7 @@ from collections import defaultdict
 import requests
 
 from . import textutil
-from .llm import DEPTH
+from .llm import DEPTH, parse_article
 
 
 def surrounding_text(text, found):
@@ -22,7 +22,8 @@ def surrounding_text(text, found):
             if 0 <= j < len(sentences):
                 s = sentences[j]
                 if (s not in anchors and s not in extra and 40 <= len(s) <= 360
-                        and "http" not in s and textutil.readable_ratio(s) >= .72):
+                        and "http" not in s and textutil.readable_ratio(s) >= .72
+                        and not re.search(r"^(see also|sister projects|here is more information)|disclaimer", s, re.I)):
                     extra.append(s)
                     if len(extra) == 2:
                         return extra
@@ -151,11 +152,25 @@ def _fallback(an, sources, findings, reason):
     return article
 
 
-def compose(writer, an, mode, sources, findings, log):
+def compose(writer, an, mode, sources, findings, log, previous=None):
     if writer.enabled:
         reason = "A cited write-up could not be produced. The source passages remain available."
         records = records_for(sources, findings, mode)
         if records:
+            prior = (previous or {}).get("writeup") or {}
+            if (prior.get("kind") == "model" and prior.get("model") == writer.label
+                    and prior.get("sections") and not an["needs_current"]
+                    and records == records_for(previous["sources"], previous["findings"], mode)
+                    and [(s["sid"], s.get("url")) for s in sources]
+                    == [(s["sid"], s.get("url")) for s in previous["sources"]]):
+                # Apply the current citation rules even when the writer can be skipped.
+                lines = [prior["answer"]]
+                for part in prior["sections"]:
+                    lines.extend(["## " + part["heading"], *part["paragraphs"]])
+                checked = parse_article("\n".join(lines), records)
+                if checked and checked["sections"]:
+                    log("The sources and evidence are unchanged. Reusing your recent cited answer.")
+                    return dict(prior, **checked, reused=True)
             try:
                 result = writer.write(an, mode, records)
                 if result and result.get("insufficient"):

@@ -18,6 +18,8 @@ For example, try “What does the Bible say about church leadership?”, “Late
 
 Search planning uses English keywords. The engine merges duplicate links and DOIs and favors relevant, diverse sources. Deep and Extensive modes can follow up on recurring phrases and topics. Search previews help choose pages and plan searches. Findings come from retrieved text, provider abstracts or direct data records. The Scope section lists result counts, selected sources and failures by provider.
 
+For ranking questions, U-R-E searches for evidence of the requested quality. For supported roles such as athletes, military leaders and inventors, it can discover names in encyclopedia results and look for independent accounts while broader searches finish. A name or search preview alone cannot support a citation. The writer is asked to give a qualified judgment, illustrate it with an episode and weigh an alternative.
+
 Coverage depends on the indexes, access rules and time budget. Reports are snapshots. They cannot guarantee complete web coverage, live scores or real-time market prices.
 
 ## Optional search services
@@ -87,7 +89,9 @@ Use the provider's HTTPS base URL. U-R-E adds `/chat/completions`. The label is 
 
 The writer receives the question, selected passages with nearby context, source metadata and annual observations. It can produce explanations, comparisons and factual narratives. Quick mode targets 100 to 180 words and Extensive targets 900 to 1,400 when the evidence supports that depth. Longer reports send more context and can cost more. The writing request has a separate read timeout of 180 seconds. Set `URE_LLM_TIMEOUT` to adjust it. No hosted request is made without readable evidence.
 
-Each sentence needs a citation to a record supplied to the writer. The checker filters unknown references, uncited sentences, unsupported literal numbers and long verbatim copies. These are mechanical checks. An actual source can still be misinterpreted. Click its label to see the original material. If the writer fails or the evidence is insufficient, the report explains the limitation. Earlier saved reports retain their original content. Run a question again to generate a new write-up.
+Each sentence needs a citation to a record supplied to the writer. The checker filters unknown references, uncited sentences, unsupported literal numbers and long verbatim copies. These are mechanical checks. An actual source can still be misinterpreted. Click its label to see the original material. If the writer fails or the evidence is insufficient, the report explains the limitation. Earlier saved reports retain their original content. A repeat search still retrieves and checks sources. For up to one hour, the same visitor can reuse a recent answer if the question, mode, writer label, source links and evidence are identical. Current events and follow-up runs always bypass reuse. Deleting the report removes it from consideration. The Method section shows research and writing time separately.
+
+For model-written reports, the PDF presents the short answer, analysis and clickable references. Open the web report or export Markdown or plain text for the full passages, provider coverage and verification notes.
 
 ## How it decides
 
@@ -110,6 +114,8 @@ The suite covers the pipeline, source labels, network guards, web routes, form c
     ure/pipeline.py         plan, search, retrieve, verify, compare, write
     ure/providers.py        general web, news, primary texts and academic search
     ure/indicators.py       World Bank series and country matching
+    ure/comparison.py       ranking criteria, candidate discovery and biographical passages
+    ure/pdf.py              typeset articles and linked sources
     ure/search.py           provider selection, search limits and source ranking
     ure/net.py              guarded fetching: public addresses only, robots.txt, size limits
     ure/verify.py           labels and the rules behind them

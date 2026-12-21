@@ -4,9 +4,9 @@ import logging
 import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 
-from . import analyze, report as report_mod, search, textutil, understand, verify, writing
+from . import analyze, comparison, report as report_mod, search, textutil, understand, verify, writing
 from .net import ProviderError
 from .providers import Wikipedia, Wikisource, crossref_lookup
 
@@ -46,6 +46,10 @@ def _merge(pool, cand, direction_id):
         cand.directions.add(direction_id)
         pool[k] = cand
         return True
+    if cur.doi and "Crossref" in (cur.provider, cand.provider) and _title_match(cur.title, cand.title):
+        cur.title_confirmed = True
+    if cand.focus and not cur.focus:
+        cur.focus, cur.focus_direction = cand.focus, cand.focus_direction
     # Prefer primary API text over a search listing of the same URL.
     if cand.kind in ("primary", "encyclopedia", "news") and cur.kind == "web":
         cur.provider, cur.title, cur.kind = cand.provider, cand.title, cand.kind
@@ -186,10 +190,9 @@ def _run(ctx, run_id, ev):
                 raise ProviderError("time budget reached")
             return provider.search(ctx.fetcher, query, cfg["per_query"])
 
-        with ThreadPoolExecutor(max_workers=max(1, min(s.workers, len(tasks)))) as ex:
-            futs = {ex.submit(lookup, p, q): (p, d, q) for p, d, q in tasks}
-            for fut in as_completed(futs):
-                p, d, q = futs[fut]
+        def collect(futs, by_name=False):
+            # Requests run concurrently. Merge in plan order so latency cannot change citation IDs.
+            for fut, (p, d, q) in futs.items():
                 try:
                     cands = fut.result()
                 except Exception as e:
@@ -200,10 +203,36 @@ def _run(ctx, run_id, ev):
                 stats["searches"][p.name] = stats["searches"].get(p.name, 0) + 1
                 stats["results"] += len(cands)
                 stats["by_provider"][p.name] = stats["by_provider"].get(p.name, 0) + len(cands)
+                returned = len(cands)
+                if by_name:
+                    name = q.strip('"')
+                    cands = [c for c in cands if comparison.match_followup(c, name)][:1]
+                    for c in cands:
+                        c.focus, c.focus_direction = name, d["id"]
                 for c in cands:
                     if _merge(pool, c, d["id"]):
                         fresh_keys.add(c.key())
-                ev.log(f"{p.name} returned {len(cands)} result{'' if len(cands) == 1 else 's'} for \"{q}\".")
+                ev.log(f"{p.name} returned {returned} result{'' if returned == 1 else 's'} for \"{q}\".")
+
+        with ThreadPoolExecutor(max_workers=max(1, min(s.workers, len(tasks)))) as ex:
+            def submit(batch):
+                return {ex.submit(lookup, p, q): (p, d, q) for p, d, q in batch}
+
+            pending = submit(tasks)
+            if rnd == 1 and an.get("ranking") and an["ranking"]["role"]:
+                # Start name searches as soon as reference results arrive, while wider searches run.
+                profiles = {f: task for f, task in pending.items() if isinstance(task[0], Wikipedia)}
+                collect(profiles)
+                pending = {f: task for f, task in pending.items() if f not in profiles}
+                leads = comparison.followups(pool, directions, an["ranking"])
+                extra = list(search.name_searches(leads, providers, requested, directions)) if row["mode"] != "quick" else []
+                if extra:
+                    ev.stage("searching", "Checking other sources for " + ", ".join(c.focus for c in leads))
+                    db.set_plan(run_id, directions)
+                    ev.emit("plan", directions=directions)
+                    used_queries.update(q.lower() for _, _, q in extra)
+                    collect(submit(extra), by_name=True)
+            collect(pending)
         stats["unique"] = len(pool)
 
         if rnd == 1 and sum(stats["searches"].values()) == 0:
@@ -249,7 +278,7 @@ def _run(ctx, run_id, ev):
         ev.stage("retrieving", "Retrieving and checking sources")
         dterms = {d["id"]: set(d["terms"]) for d in all_dirs}
         with ThreadPoolExecutor(max_workers=max(1, min(s.workers, len(new_works)))) as ex:
-            list(ex.map(lambda w: _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats), new_works))
+            list(ex.map(lambda w: _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, an), new_works))
         if rnd < cfg["rounds"] and len(kept) >= cfg["fetch"]:
             stats["stopped"] = "the source limit was reached"
             break
@@ -301,9 +330,14 @@ def _run(ctx, run_id, ev):
         w.data["findings"] = [f["fid"] for f in findings if f["sid"] == w.sid]
         db.save_source(run_id, w.sid, _public(w.data))
 
+    writing_started = time.monotonic()
+    stats["research_seconds"] = round(writing_started - started, 1)
     ev.stage("writing", "Writing the answer and checking citations" if ctx.llm.enabled else "Reviewing the evidence")
-    writeup = writing.compose(ctx.llm, an, row["mode"], sources, findings, ev.log)
+    previous = db.recent_report(row) if ctx.llm.enabled and not an["needs_current"] and not row.get("parent_id") else None
+    writeup = writing.compose(ctx.llm, an, row["mode"], sources, findings, ev.log, previous)
+    comparison.illustrate(writeup, an.get("ranking"), sources, findings)
     stats["model"] = writeup["model"]
+    stats["writing_seconds"] = round(time.monotonic() - writing_started, 1)
     ev.stage("writing", "Assembling the report")
     stats["elapsed"] = round(time.monotonic() - started, 1)
     stats["fetch_note"] = "Pages that disallow automated access or need a login are not retrieved."
@@ -317,7 +351,7 @@ def _public(data):
     return {k: v for k, v in data.items() if not k.startswith("_")}
 
 
-def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats):
+def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, an):
     c = w.cand
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     text, original_ok, reason, retrieval = "", False, "", "nothing retrieved"
@@ -332,7 +366,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats):
             text = provider_text
             original_ok = bool(text)
             retrieval = "Wikipedia article text"
-            if wiki and 0 <= w.wiki_rank < cfg["wiki_full"] and time.monotonic() < deadline:
+            if wiki and (c.focus or 0 <= w.wiki_rank < cfg["wiki_full"]) and time.monotonic() < deadline:
                 try:
                     full = wiki.full_text(fetcher, c.title)
                     if full:
@@ -375,7 +409,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats):
                 reason = "no address was available"
         doi_check = "n/a"
         if c.doi:
-            if c.provider == "Crossref":
+            if c.provider == "Crossref" or c.title_confirmed:
                 doi_check = "confirmed"
             elif time.monotonic() >= deadline or "crossref" in {x.lower() for x in ctx.settings.disabled_providers}:
                 doi_check = "unchecked"
@@ -396,7 +430,14 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats):
         if c.kind == "news" and (not qterms or qterms <= textutil.term_set(" ".join(c.topics))):
             # For a general headline request, match the fetched article to its own headline.
             passage_terms = textutil.term_set(c.title)
-        found = extract_findings(text, passage_terms, dterms, sorted(c.directions) or ["d1"], limit) if text else []
+        if an.get("ranking") and c.focus:
+            found = comparison.passages(text, c.focus, an["ranking"], c.focus_direction, 5 if original_ok else 2)
+        else:
+            found = extract_findings(text, passage_terms, dterms, sorted(c.directions) or ["d1"], limit) if text else []
+            if not found and text and an.get("compare"):
+                side = comparison.subject_terms(c.title, an["compare"])
+                if side:
+                    found = extract_findings(text, side, dterms, sorted(c.directions) or ["d1"], limit)
         if c.published and c.kind == "news":
             for finding in found:
                 finding["score"] += .35
@@ -414,7 +455,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats):
         f["sid"] = w.sid
     w.findings = found
     w.data = {
-        "sid": w.sid, "title": c.title, "authors": c.authors, "year": c.year or None, "venue": c.venue,
+        "sid": w.sid, "title": c.title, "focus": c.focus, "authors": c.authors, "year": c.year or None, "venue": c.venue,
         "publisher": c.publisher, "doi": c.doi, "url": c.url, "oa_url": c.oa_url, "provider": c.provider,
         "published": c.published, "observations": c.observations,
         "found_by": c.found_by, "type": verify.classify(c), "origin": verify.origin_key(c), "status": status,

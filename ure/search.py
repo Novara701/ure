@@ -3,7 +3,7 @@ import datetime
 import math
 from collections import Counter
 
-from . import textutil, verify
+from . import comparison, textutil, verify
 from .indicators import WorldBank, indicator_codes
 from .providers import EuropePMC, GDELT, NewsFeed, Wikisource
 
@@ -41,10 +41,15 @@ def select_providers(providers, an):
 
 
 def tasks_for(providers, directions, an, counts, rounds_left=0):
+    profile_search = an.get("ranking") and an["ranking"]["role"] and any(p.name == "Wikipedia" for p in providers)
     for direction in directions:
         for query in direction["queries"]:
             for provider in providers:
                 cap = getattr(provider, "max_queries", None)
+                if profile_search and rounds_left == 0:
+                    # Leave room to search by names discovered in the reference results.
+                    if provider.name in {"Mwmbl", "SearXNG", "Brave", "Wikisource", "OpenAlex", "Crossref"}:
+                        cap = 1
                 if (an["needs_current"] or an["discipline"] == "sports") and provider.name in ("OpenAlex", "Crossref"):
                     cap = 1
                 if cap is not None and cap >= 4:
@@ -64,6 +69,21 @@ def relevance(cand, an):
     body = title | textutil.term_set(cand.abstract[:2500] + " " + cand.snippet)
     if cand.kind == "news":
         body |= textutil.term_set(" ".join(cand.topics))
+    spec = an.get("ranking")
+    if spec:
+        if cand.focus:
+            return 3.5 if cand.provider == "Wikipedia" else 2.5
+        if spec["role"] and cand.provider == "Wikipedia":
+            # Only selected biographies or a direct article about the ranking.
+            if spec["metric"] not in cand.title.lower():
+                return 0
+        specific = terms - comparison.BROAD - textutil.term_set(spec["metric"])
+        if specific and not specific & body:
+            return 0
+        if spec["role"] and spec["ancient"] and not comparison.ANTIQUITY.search(cand.title + " " + cand.abstract[:500] + " " + cand.snippet):
+            return 0
+        if spec["role"] and not (body & set(spec["indicators"]) or spec["metric"] in cand.title.lower()):
+            return 0
     n = max(len(terms), 1)
     overlap = len(terms & body) / n
     # Headline-only queries can list dated feed entries without fabricating passages.
@@ -72,6 +92,8 @@ def relevance(cand, an):
     if not overlap:
         return 0
     score = overlap + .3 * len(terms & title) / n
+    if comparison.subject_terms(cand.title, an.get("compare")):
+        score = max(score, .65)
     score += min(.1, .02 * math.log10(1 + max(cand.cited_by, 0)))
     if score < .34 and not (cand.provider == "Wikipedia" and terms & title):
         return 0
@@ -117,3 +139,16 @@ def ranked(pool, kept, an, limit, fresh_keys=()):
         providers[candidate.provider] += 1
         domains[domain] += 1
     return chosen
+
+
+def name_searches(leads, providers, counts, directions):
+    for lead in leads:
+        direction = next(d for d in directions if d["id"] == lead.focus_direction)
+        for p in providers:
+            if p.name not in {"Mwmbl", "SearXNG", "Brave", "Wikisource"} or counts[p.name] >= p.max_queries:
+                continue
+            counts[p.name] += 1
+            query = f'"{lead.focus}"' if isinstance(p, Wikisource) else lead.focus
+            if query not in direction["queries"]:
+                direction["queries"].append(query)
+            yield p, direction, query

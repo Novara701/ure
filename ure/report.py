@@ -144,6 +144,7 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, writeup
             "fetch_attempts": stats.get("fetch_attempts", 0), "fetch_ok": stats.get("fetch_ok", 0),
             "doi_checks": stats.get("doi_checks", {}), "rounds": stats.get("rounds", 0),
             "elapsed": stats.get("elapsed", 0), "stopped": stats.get("stopped", ""), "model": stats.get("model"),
+            "research_seconds": stats.get("research_seconds"), "writing_seconds": stats.get("writing_seconds"),
             "budget": cfg["budget"], "fetch_limit": cfg["fetch"],
         },
     }
@@ -267,6 +268,10 @@ def _safe(s):
 
 
 def render_pdf(rep):
+    if (rep.get("writeup") or {}).get("kind") == "model":
+        from .pdf import render_article
+        return render_article(rep, _ref_line)
+
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
