@@ -7,6 +7,7 @@ from collections import Counter
 from . import textutil
 
 LEAD_INS = [
+    (r"^(?:please\s+)?(?:tell|give|write|narrate)(?: me)? (?:the |a )?(?:story|narrative|history) (?:of|behind|about)\s+", "story"),
     (r"^(please\s+)?(can you\s+)?(compare)\s+", "compare"),
     (r"^(what|which)\s+(caused|causes|led to)\s+", "causes"),
     (r"^(why)\s+(did|does|is|are|was|were)\s+", "why"),
@@ -67,6 +68,7 @@ def _clean_subject(q):
 def analyze(query):
     original = re.sub(r"\s+", " ", query).strip()
     subject, intent = _clean_subject(original)
+    story = intent == "story" or bool(re.search(r"\b(?:story of|chronology|timeline|narrative|tell the story)\b", original, re.I))
     compare = None
     for pat in COMPARE:
         m = pat.search(original.rstrip("?. "))
@@ -98,7 +100,7 @@ def analyze(query):
     return {
         "query": original, "subject": subject, "search_text": search_text, "terms": sorted(set(terms)),
         "intent": intent, "discipline": best, "discipline_hits": best_hits, "compare": compare,
-        "needs_current": current,
+        "story": story, "needs_current": current,
         "headlines": current and (not terms or bool(stems & {"news", "headline", "break", "update"})),
     }
 

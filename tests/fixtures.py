@@ -143,6 +143,9 @@ class FakeFetcher:
 
 def make_context(tmp=None, fail=(), llm=None, **overrides):
     tmp = tmp or tempfile.mkdtemp(prefix="ure-test-")
+    # Offline tests must never use a developer's hosted account.
+    for option in ("llm_base_url", "llm_model", "llm_key", "llm_label"):
+        overrides.setdefault(option, "")
     settings = Settings(data_dir=Path(tmp), pace_seconds=0, backoff=0, workers=4, **overrides)
     db = DB(settings.db_path)
     fetcher = FakeFetcher(settings, fail)

@@ -140,8 +140,9 @@ def create_app(settings=None, ctx=None):
 
     @app.template_filter("cites")
     def cites(text):
-        safe = str(escape(text))
-        safe = re.sub(r"\[(S\d+)\]", r'<button type="button" class="tag-inline" data-sid="\1">\1</button>', safe)
+        # Keep at least the first citation beside the word it supports.
+        safe = re.sub(r"(?<=\w) (?=\[S\d+\])", "&nbsp;", str(escape(text)))
+        safe = re.sub(r"\[(S\d+)\]", r'<button type="button" class="tag-inline" aria-label="Open source \1" data-sid="\1">\1</button>', safe)
         return Markup(safe)
 
     def csrf_ok():

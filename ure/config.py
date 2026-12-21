@@ -20,17 +20,17 @@ def _int(name, default):
 BASE_MODES = {
     "quick": {
         "label": "Quick search",
-        "note": "One pass for a simple question, with references.",
+        "note": "One pass for a concise answer with references.",
         "directions": 1, "rounds": 1, "per_query": 6, "fetch": 6, "budget": 45, "wiki_full": 0, "per_direction": 4,
     },
     "standard": {
         "label": "Standard research",
-        "note": "Several search directions, compared findings, an organized summary.",
+        "note": "Several search directions and a focused explanation with citations.",
         "directions": 4, "rounds": 1, "per_query": 8, "fetch": 12, "budget": 120, "wiki_full": 1, "per_direction": 4,
     },
     "deep": {
         "label": "Deep research",
-        "note": "The question is split into directions and searched in two rounds, ending in a detailed report.",
+        "note": "Up to two rounds of research for a detailed analysis with citations.",
         "directions": 6, "rounds": 2, "per_query": 10, "fetch": 24, "budget": 300, "wiki_full": 2, "per_direction": 5,
     },
     "extensive": {
@@ -66,6 +66,7 @@ class Settings:
         self.llm_base_url = _env("URE_LLM_BASE_URL").rstrip("/")
         self.llm_model = _env("URE_LLM_MODEL")
         self.llm_key = _env("URE_LLM_KEY")
+        self.llm_timeout = max(1, _int("URE_LLM_TIMEOUT", 180))
         self.llm_label = _env("URE_LLM_LABEL") or self.llm_model
         self.legal_date = "21 December 2026"
         self.disabled_providers = {p.strip() for p in _env("URE_DISABLE_PROVIDERS").split(",") if p.strip()}

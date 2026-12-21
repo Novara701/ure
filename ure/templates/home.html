@@ -14,7 +14,7 @@
   <div class="hero stagger">
     <p class="kicker">Universal Research Engine</p>
     <h1>Research a <em>question.</em></h1>
-    <p class="lede">Search across the web, academic papers and news in one report. <br>Every claim links to its source.</p>
+    <p class="lede">{% if llm_enabled %}Get a direct answer and detailed analysis across the web, research and news. <br>Follow the citations back to the evidence.{% else %}Search across the web, academic papers and news in one report. <br>Every claim links to its source.{% endif %}</p>
     {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
     <form class="ask" method="post" action="/research">
       <input type="hidden" name="csrf" value="{{ csrf }}">

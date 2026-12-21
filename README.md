@@ -1,8 +1,8 @@
 # U-R-E, the Universal Research Engine
 
-Ask a question, get a report where every passage links to the source it was copied from, and every source carries a label that says what could be confirmed about it.
+Ask a question and read a cited answer, with the original evidence and verification details one click away.
 
-U-R-E chooses from ten default providers for each question. You can start without an API key. An optional language model can summarize retrieved passages.
+U-R-E chooses from ten default providers for each question. You can start without an API key. Configure a hosted writer for full narrative reports. Without one, you get an evidence brief and automatic analysis of annual data.
 
 ## What it searches
 
@@ -74,16 +74,20 @@ The live check sends sample queries to the enabled providers. It returns a nonze
 
 The interface uses locally hosted Inter and Inter Display. The report text, report titles and italic heading accent use Literata. The four variable Literata files (roman and italic, Latin and extended Latin) are served through `/fonts.css`. The browser uses system fonts if a face is unavailable. The header switch stores the selected theme in local storage. The animated sky uses local canvas graphics and CSS, and stays still under reduced motion.
 
-## Adding a language model later
+## Configure the hosted report writer
 
-Any OpenAI-style chat completions endpoint works (Groq, OpenRouter, Cerebras, Mistral and others offer one). Set:
+Install the requirements and edit the private `.env` file next to `run.py`. If it is missing, copy `.env.example` to `.env`. Enter the values from a provider that supports Chat Completions.
 
-    URE_LLM_BASE_URL=https://example.com/v1
-    URE_LLM_MODEL=model-name
-    URE_LLM_KEY=your-key
-    URE_LLM_LABEL="Name shown to readers"
+    URE_LLM_BASE_URL=https://your-provider.example/v1
+    URE_LLM_MODEL=your-model-id
+    URE_LLM_KEY=your-private-key
+    URE_LLM_LABEL="Display name for readers"
 
-The model only writes a short summary from passages already retrieved. Any sentence that does not cite a retrieved source is dropped, the summary is labelled as model-written, and the Privacy page changes to say a model service is used.
+Use the provider's HTTPS base URL. U-R-E adds `/chat/completions`. The label is optional and public. Keep the key in the server environment or the ignored `.env` file. Restart `python run.py` after changes. Values exported by your shell take precedence. Run `python tools/check_writer.py` to test the connection with a short synthetic question. This sends one request and may incur provider charges.
+
+The writer receives the question, selected passages with nearby context, source metadata and annual observations. It can produce explanations, comparisons and factual narratives. Quick mode targets 100 to 180 words and Extensive targets 900 to 1,400 when the evidence supports that depth. Longer reports send more context and can cost more. The writing request has a separate read timeout of 180 seconds. Set `URE_LLM_TIMEOUT` to adjust it. No hosted request is made without readable evidence.
+
+Each sentence needs a citation to a record supplied to the writer. The checker filters unknown references, uncited sentences, unsupported literal numbers and long verbatim copies. These are mechanical checks. An actual source can still be misinterpreted. Click its label to see the original material. If the writer fails or the evidence is insufficient, the report explains the limitation. Earlier saved reports retain their original content. Run a question again to generate a new write-up.
 
 ## How it decides
 
@@ -110,6 +114,8 @@ The suite covers the pipeline, source labels, network guards, web routes, form c
     ure/net.py              guarded fetching: public addresses only, robots.txt, size limits
     ure/verify.py           labels and the rules behind them
     ure/analyze.py          clustering, independence, possible disagreements
+    ure/writing.py          evidence selection, trend calculations and fallback briefs
+    ure/llm.py              hosted writing and citation validation
     ure/report.py           report structure and exports
     ure/templates, static   the interface
     design-system/MASTER.md every colour, size and timing
@@ -117,4 +123,4 @@ The suite covers the pipeline, source labels, network guards, web routes, form c
 
 ## Not done yet
 
-Following reference lists inside papers, other languages, accounts, sharing, collaboration, and a model-written analysis beyond the short summary. Retrieved sources that sit behind paywalls or logins are not read; their abstracts are used when a provider supplies one.
+Following reference lists inside papers, other languages, accounts, sharing and collaboration. Retrieved sources that sit behind paywalls or logins are not read; their abstracts are used when a provider supplies one.

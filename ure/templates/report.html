@@ -18,22 +18,45 @@
     <nav class="index" aria-label="Report sections">
       <button type="button" class="index-toggle" aria-controls="sections" aria-expanded="false" hidden>{{ icon('list') }}Report sections {{ icon('down') }}</button>
       <div id="sections">
-        <a href="#summary">Summary</a>
-        <a href="#scope">Scope</a>
-        <a href="#findings">Findings</a>
-        <a href="#perspectives">By kind of source</a>
-        <a href="#evidence">Evidence</a>
-        <a href="#disagreements">Disagreements</a>
-        <a href="#limitations">Limitations</a>
+        <a href="#summary">{{ 'Answer' if rep.writeup and rep.writeup.kind in ('model', 'data') else 'Summary' }}</a>
+        {% if rep.writeup %}
+        {% for part in rep.writeup.sections %}
+        <a href="#analysis-{{ loop.index }}">{{ part.heading }}</a>
+        {% endfor %}
+        {% endif %}
         <a href="#sources">Sources</a>
+        <a href="#evidence">Evidence</a>
+        {% if rep.disagreements %}<a href="#disagreements">Disagreements</a>{% endif %}
+        <a href="#scope">Scope</a>
+        <a href="#limitations">Limitations</a>
         <a href="#method">Method</a>
       </div>
     </nav>
 
     <article class="doc">
       <section id="summary">
+        {% if rep.writeup %}
+        {% set article = rep.writeup %}
+        <div class="writeup">
+          <h2 class="answer-label">{{ 'Answer' if article.kind in ('model', 'data') else 'Evidence brief' }}</h2>
+          <p class="lead-answer">{{ article.answer|cites }}</p>
+          {% if rep.scope.freshness %}<p class="date-note">{{ rep.scope.freshness }}</p>{% endif %}
+          {% for part in article.sections %}
+          <section id="analysis-{{ loop.index }}">
+            <h2>{{ part.heading }}</h2>
+            {% for paragraph in part.paragraphs %}<p class="passage">{{ paragraph|cites }}</p>{% endfor %}
+          </section>
+          {% endfor %}
+          <p class="writer-note">{% if article.model %}Written by a language model ({{ article.model }}). {% endif %}{{ article.note }}</p>
+        </div>
+        {% else %}
         <h2>Summary</h2>
         {% if rep.scope.freshness %}<p class="notice">{{ rep.scope.freshness }}</p>{% endif %}
+        {% if rep.generated_summary %}
+        <p class="passage">{{ rep.generated_summary.text|cites }}</p>
+        <p class="note">Written by a language model ({{ rep.generated_summary.model }}).</p>
+        {% endif %}
+        {% endif %}
         {% for s in rep.sources if s.observations %}
         <section class="indicator">
           <h3>{{ s.title }} {{ tag(s) }}</h3>
@@ -46,15 +69,9 @@
           {% if s.observations|length > 5 %}<p class="note">The five most recent years are shown. Open the source for the complete series.</p>{% endif %}
         </section>
         {% endfor %}
-        {% if rep.generated_summary %}
-        <p class="passage">{{ rep.generated_summary.text|cites }}</p>
-        <p class="note">Written by a language model ({{ rep.generated_summary.model }}) from the passages in this report. Check each claim against its source.</p>
-        {% endif %}
-        {% if rep.key_findings %}
-        <h3>Key findings</h3>
+        {% if rep.key_findings and (not rep.writeup or rep.writeup.kind == 'brief') %}
+        <h3>Relevant passages</h3>
         {% for f in rep.key_findings %}{{ finding(f, src, run) }}{% endfor %}
-        {% elif not rep.sources|selectattr('observations')|list %}
-        <p>No passage that answers the question could be extracted from the retrieved sources.</p>
         {% endif %}
         {% if rep.scope.needs_current %}
         {% for s in rep.sources if s.type == 'News article' %}
@@ -69,6 +86,84 @@
         <ul class="counts">
           {% for s in STATUSES %}{% if rep.status_counts[s] %}<li>{{ mark(s) }}<span>{{ rep.status_counts[s] }} {{ LABELS[s]|lower }}</span></li>{% endif %}{% endfor %}
         </ul>
+        <details class="more">
+          <summary>Ask a follow-up question</summary>
+          <form method="post" action="/research">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="parent" value="{{ run.id }}">
+            <label class="flabel" for="fq">Follow-up</label>
+            <textarea id="fq" name="query" rows="2" maxlength="{{ settings.max_query_chars }}" required></textarea>
+            <label class="flabel" for="fm">Mode</label>
+            <select id="fm" name="mode">{% for key, m in modes.items() %}<option value="{{ key }}"{% if key == 'standard' %} selected{% endif %}>{{ m.label }}</option>{% endfor %}</select>
+            <button class="btn primary" type="submit">Start follow-up</button>
+          </form>
+        </details>
+      </section>
+
+      <section id="sources">
+        <h2>Sources</h2>
+        {% if rep.sources %}
+        <ul class="sourcelist">
+          {% for s in rep.sources %}
+          <li>
+            {{ mark(s.status) }}
+            <div>
+              <p class="stitle"><button type="button" class="linkbtn" data-sid="{{ s.sid }}"><span class="tag-id">{{ s.sid }}</span> {{ s.title }}</button></p>
+              <p class="smeta">{{ LABELS[s.status] }}. {{ s.type }} · {{ s.found_by|join(", ") }}{% if s.published %}, {{ s.published }}{% elif s.year %}, {{ s.year }}{% endif %}{% if s.authors %}. {{ s.authors[:3]|join(', ') }}{{ ' and others' if s.authors|length > 3 }}{% endif %}</p>
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p>No sources were retrieved.</p>
+        {% endif %}
+      </section>
+
+      <section id="evidence">
+        <h2>Evidence</h2>
+        {% if rep.findings %}
+        <p class="note">Read the original passages behind the report. Each label opens the source and its verification details.</p>
+        <details class="more">
+          <summary>Findings by direction</summary>
+          {% for sec in rep.sections if sec.findings %}
+          <h3>{{ sec.label }}</h3>
+          {% for f in sec.findings %}{{ finding(f, src, run) }}{% endfor %}
+          {% endfor %}
+        </details>
+        {% if rep.perspectives %}
+        <details class="more">
+          <summary>Compare source types</summary>
+          {% for group in rep.perspectives %}
+          <h3>{{ group.type }}</h3>
+          {% for f in group.findings %}{{ finding(f, src, run) }}{% endfor %}
+          {% endfor %}
+        </details>
+        {% endif %}
+        {% if rep.evidence %}
+        <details class="more">
+          <summary>Passages with independent support</summary>
+          {% for f in rep.evidence %}{{ finding(f, src, run) }}{% endfor %}
+        </details>
+        {% endif %}
+        {% else %}
+        <p class="note">No matching passages were retrieved. Any annual data is shown with its original source above.</p>
+        {% endif %}
+      </section>
+
+      <section id="disagreements">
+        <h2>Possible disagreements</h2>
+        {% if rep.disagreements %}
+        <p>These pairs were flagged by comparing dates, figures and negation. They are prompts to read both sources, not rulings.</p>
+        {% for d in rep.disagreements %}
+        <div class="pair">
+          <p class="fmeta">{{ d.kind }}</p>
+          {{ finding(d.a, src, run) }}
+          {{ finding(d.b, src, run) }}
+        </div>
+        {% endfor %}
+        {% else %}
+        <p>The automatic comparison flagged none. That does not prove there are none.</p>
+        {% endif %}
       </section>
 
       <section id="scope">
@@ -92,18 +187,6 @@
           {% for d in rep.scope.directions %}<li><strong>{{ d.label }}.</strong> Searched for {% for q in d.queries %}"{{ q }}"{{ ', ' if not loop.last }}{% endfor %}.</li>{% endfor %}
         </ol>
         <details class="more">
-          <summary>Ask a follow-up question</summary>
-          <form method="post" action="/research">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            <input type="hidden" name="parent" value="{{ run.id }}">
-            <label class="flabel" for="fq">Follow-up</label>
-            <textarea id="fq" name="query" rows="2" maxlength="{{ settings.max_query_chars }}" required></textarea>
-            <label class="flabel" for="fm">Mode</label>
-            <select id="fm" name="mode">{% for key, m in modes.items() %}<option value="{{ key }}"{% if key == 'standard' %} selected{% endif %}>{{ m.label }}</option>{% endfor %}</select>
-            <button class="btn primary" type="submit">Start follow-up</button>
-          </form>
-        </details>
-        <details class="more">
           <summary>Run this question again with changes</summary>
           <form method="post" action="/research">
             <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -125,55 +208,6 @@
         {% endif %}
       </section>
 
-      <section id="findings">
-        <h2>Findings by direction</h2>
-        {% for sec in rep.sections %}
-        <h3>{{ sec.label }}</h3>
-        {% for f in sec.findings %}{{ finding(f, src, run) }}{% else %}
-        <p class="muted">No passage answering this direction was found in the retrieved sources.</p>
-        {% endfor %}
-        {% endfor %}
-      </section>
-
-      <section id="perspectives">
-        <h2>What each kind of source says</h2>
-        {% if rep.perspectives %}
-        {% for p in rep.perspectives %}
-        <h3>{{ p.type }}</h3>
-        {% for f in p.findings %}{{ finding(f, src, run) }}{% endfor %}
-        {% endfor %}
-        {% else %}
-        <p>Only one kind of source supplied findings, so there is nothing to compare by type.</p>
-        {% endif %}
-      </section>
-
-      <section id="evidence">
-        <h2>Evidence</h2>
-        {% if rep.evidence %}
-        <p>Passages that at least two independent sources support, where at least one source was verified.</p>
-        {% for f in rep.evidence %}{{ finding(f, src, run) }}{% endfor %}
-        {% else %}
-        <p>No passage was supported by two independent sources.</p>
-        {% endif %}
-        <p class="note">{{ rep.single_source }} finding{{ '' if rep.single_source == 1 else 's' }} rest{{ 's' if rep.single_source == 1 }} on a single origin.</p>
-      </section>
-
-      <section id="disagreements">
-        <h2>Possible disagreements</h2>
-        {% if rep.disagreements %}
-        <p>These pairs were flagged by comparing dates, figures and negation. They are prompts to read both sources, not rulings.</p>
-        {% for d in rep.disagreements %}
-        <div class="pair">
-          <p class="fmeta">{{ d.kind }}</p>
-          {{ finding(d.a, src, run) }}
-          {{ finding(d.b, src, run) }}
-        </div>
-        {% endfor %}
-        {% else %}
-        <p>The automatic comparison flagged none. That does not prove there are none.</p>
-        {% endif %}
-      </section>
-
       <section id="limitations">
         <h2>Gaps and limitations</h2>
         {% if rep.gaps %}
@@ -182,25 +216,6 @@
         {% endif %}
         <h3>What to keep in mind</h3>
         <ul class="plainlist">{% for l in rep.limitations %}<li>{{ l }}</li>{% endfor %}</ul>
-      </section>
-
-      <section id="sources">
-        <h2>Sources</h2>
-        {% if rep.sources %}
-        <ul class="sourcelist">
-          {% for s in rep.sources %}
-          <li>
-            {{ mark(s.status) }}
-            <div>
-              <p class="stitle"><button type="button" class="linkbtn" data-sid="{{ s.sid }}"><span class="tag-id">{{ s.sid }}</span> {{ s.title }}</button></p>
-              <p class="smeta">{{ LABELS[s.status] }}. {{ s.type }} · {{ s.found_by|join(", ") }}{% if s.published %}, {{ s.published }}{% elif s.year %}, {{ s.year }}{% endif %}{% if s.authors %}. {{ s.authors[:3]|join(', ') }}{{ ' and others' if s.authors|length > 3 }}{% endif %}</p>
-            </div>
-          </li>
-          {% endfor %}
-        </ul>
-        {% else %}
-        <p>No sources were retrieved.</p>
-        {% endif %}
       </section>
 
       <section id="method">
@@ -212,7 +227,7 @@
           <div><dt>Retrieval</dt><dd>{{ rep.method.fetch_ok }} of {{ rep.method.fetch_attempts }} page requests returned readable text</dd></div>
           <div><dt>DOI checks at Crossref</dt><dd>{{ rep.method.doi_checks.confirmed }} confirmed, {{ rep.method.doi_checks.mismatch }} mismatched, {{ rep.method.doi_checks.not_found }} not found, {{ rep.method.doi_checks.unchecked }} not checked</dd></div>
           <div><dt>Rounds</dt><dd>{{ rep.method.rounds }}{% if rep.method.stopped %}. Stopped because {{ rep.method.stopped }}{% endif %}</dd></div>
-          <div><dt>Limits for this mode</dt><dd>Up to {{ rep.method.fetch_limit }} sources and {{ rep.method.budget }} seconds</dd></div>
+          <div><dt>Limits for this mode</dt><dd>Up to {{ rep.method.fetch_limit }} sources with a search budget of {{ rep.method.budget }} seconds. Writing time is separate.</dd></div>
           <div><dt>Language model</dt><dd>{{ rep.method.model if rep.method.model else 'Not used' }}</dd></div>
         </dl>
         {% if log_lines %}

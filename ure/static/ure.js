@@ -241,6 +241,18 @@
         s.passages.forEach(function (t) { wrap.appendChild(el('blockquote', null, t)); });
         body.appendChild(wrap);
       }
+      if (s.context && s.context.length) {
+        var context = el('div');
+        context.appendChild(el('dt', null, 'Surrounding text supplied to the writer'));
+        s.context.forEach(function (t) { context.appendChild(el('blockquote', null, t)); });
+        body.appendChild(context);
+      }
+      if (s.observations && s.observations.length) {
+        var annual = el('dl', 'dl');
+        annual.appendChild(el('dt', null, 'Annual observations'));
+        s.observations.forEach(function (v) { annual.appendChild(row(String(v.year), String(v.value))); });
+        body.appendChild(annual);
+      }
       dlg.showModal();
     };
 

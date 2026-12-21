@@ -549,3 +549,32 @@ dialog[open]::backdrop { animation: fade-in var(--t-enter) var(--ease); }
   .coverage table { font-size: 12px; }
   .coverage :is(th, td) { padding: 9px 4px; }
 }
+
+/* Answer and cited analysis */
+.writeup { max-width: 745px; overflow-wrap: anywhere; }
+.writeup .answer-label { font: 600 12px/1.5 var(--sans); color: var(--accent); text-transform: uppercase; letter-spacing: .14em; padding: 0; border: 0; }
+.writeup .lead-answer { font: 500 clamp(20px, 2vw, 24px)/1.58 var(--serif); letter-spacing: -.012em; text-wrap: pretty; margin-top: 10px; }
+.writeup section { margin-top: 32px; }
+.writeup section h2 { padding-bottom: 0; border: 0; font-size: 23px; text-wrap: balance; }
+.writeup .passage { line-height: 1.78; margin-top: 14px; }
+.writeup .writer-note, .writeup .date-note { color: var(--ink2); font-size: 14px; margin-top: 16px; }
+.writeup .writer-note { border-top: 1px solid var(--rule); padding-top: 14px; margin-top: 24px; }
+.writeup .tag-inline { font: 600 12px/1.55 var(--sans); display: inline-block; vertical-align: .18em; letter-spacing: .01em; text-decoration: none; border-radius: 6px; padding: 1px 5px; background: var(--tint); transition: color var(--t-hover), background-color var(--t-hover); }
+.writeup .tag-inline:hover { background: var(--accent); color: var(--on); }
+.index a { overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .writeup .passage { font-size: 17px; }
+  .writeup .tag-inline { padding: 3px 6px; }
+}
+@media print {
+  .writeup .tag-inline { font-size: 9pt; border: 0; background: none; }
+  .writeup h2 { break-after: avoid; }
+  .writeup .lead-answer { font-size: 14pt; }
+}
+
+@media (max-width: 480px) {
+  .actions:has(.btn:nth-child(4)) { display: grid; grid-template-columns: 1fr 1fr; }
+}
+@media (min-width: 1000px) {
+  .index { max-height: calc(100vh - 32px); overflow-y: auto; }
+}

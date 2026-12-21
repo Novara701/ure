@@ -6,7 +6,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import analyze, report as report_mod, search, textutil, understand, verify
+from . import analyze, report as report_mod, search, textutil, understand, verify, writing
 from .net import ProviderError
 from .providers import Wikipedia, Wikisource, crossref_lookup
 
@@ -301,23 +301,13 @@ def _run(ctx, run_id, ev):
         w.data["findings"] = [f["fid"] for f in findings if f["sid"] == w.sid]
         db.save_source(run_id, w.sid, _public(w.data))
 
-    generated = None
-    if ctx.llm.enabled and findings:
-        ev.stage("writing", "Writing the summary")
-        top = sorted(findings, key=lambda f: (f["strength"] != "strong", -f["score"]))[:12]
-        try:
-            text = ctx.llm.summarize(row["query"], [{"sid": f["sid"], "text": f["text"]} for f in top])
-            if text:
-                generated = {"text": text, "model": ctx.llm.label}
-                stats["model"] = ctx.llm.label
-            else:
-                ev.log("The language model returned nothing that cited a source, so its text was discarded.")
-        except Exception as e:
-            ev.log(f"The language model did not answer ({type(e).__name__}). The report uses retrieved passages only.")
+    ev.stage("writing", "Writing the answer and checking citations" if ctx.llm.enabled else "Reviewing the evidence")
+    writeup = writing.compose(ctx.llm, an, row["mode"], sources, findings, ev.log)
+    stats["model"] = writeup["model"]
     ev.stage("writing", "Assembling the report")
     stats["elapsed"] = round(time.monotonic() - started, 1)
     stats["fetch_note"] = "Pages that disallow automated access or need a login are not retrieved."
-    rep = report_mod.build(row, an, all_dirs, sources, findings, conflicts, stats, cfg, generated)
+    rep = report_mod.build(row, an, all_dirs, sources, findings, conflicts, stats, cfg, writeup)
     db.save_report(run_id, rep, stats)
     db.set_status(run_id, "done", stage="Finished")
     ev.emit("done")
@@ -429,7 +419,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats):
         "published": c.published, "observations": c.observations,
         "found_by": c.found_by, "type": verify.classify(c), "origin": verify.origin_key(c), "status": status,
         "reason": why, "retrieval": retrieval, "doi_check": doi_check, "retrieved_at": now, "directions": sorted(c.directions),
-        "findings": [],
+        "findings": [], "context": writing.surrounding_text(text, found) if ctx.llm.enabled else [],
     }
     ctx.db.save_source(ev.run_id, w.sid, _public(w.data))
     ev.emit("update", sid=w.sid, status=status, reason=why)

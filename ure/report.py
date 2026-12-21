@@ -1,5 +1,4 @@
-"""Builds the report structure and renders it. Everything in a report is either a passage copied from a
-retrieved source, a label decided by a rule, or a count taken from the run."""
+"""Build answer-first reports and keep original evidence available for inspection."""
 import datetime
 import io
 import re
@@ -30,7 +29,8 @@ def _card(f):
     }
 
 
-def build(row, an, directions, sources, findings, conflicts, stats, cfg, generated):
+def build(row, an, directions, sources, findings, conflicts, stats, cfg, writeup):
+    generated = {"text": writeup["answer"], "model": writeup["model"]} if writeup["model"] else None
     src = {s["sid"]: s for s in sources}
     by_fid = {f["fid"]: f for f in findings}
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -112,9 +112,8 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, generat
         else:
             freshness = "This is a snapshot. Dates refer to publication, and events may have changed since then."
     limitations = [
-        ("This report is extractive. Every passage is copied from a retrieved source." +
-         (f" A short summary was written by a language model ({generated['model']}) from those passages and is labelled as such."
-          if generated else " No text was written by a language model.")),
+        ("The answer and analysis are written by a language model. Citation checks cannot confirm that a source supports every interpretation."
+         if generated else "The evidence brief uses retrieved text and direct calculations. No language model wrote the answer."),
         "Labels show what U-R-E could confirm with automatic checks. They do not say whether a claim is true.",
         f"Search providers that answered: {answered}. Coverage depends on their indexes and is not exhaustive.",
         "Search previews and news headlines are discovery aids. Only retrieved passages and direct indicator records are evidence.",
@@ -133,7 +132,7 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, generat
             "directions": [{"id": d["id"], "label": d["label"], "queries": d["queries"]} for d in directions],
             "rounds": stats.get("rounds", 0),
         },
-        "generated_summary": generated,
+        "writeup": writeup, "generated_summary": generated,
         "key_findings": key, "sections": sections, "perspectives": perspectives, "evidence": evidence,
         "single_source": single, "disagreements": disagreements, "gaps": gaps, "limitations": limitations,
         "status_counts": {k: counts.get(k, 0) for k in verify.STATUSES},
@@ -151,11 +150,6 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, generat
 
 
 # exports
-
-def _cite(f):
-    ids = ", ".join(f["sources"]) if f.get("sources") else f["sid"]
-    return f"[{ids}]"
-
 
 def _ref_line(s):
     bits = []
@@ -186,31 +180,46 @@ def _coverage_lines(rep):
                f"Selected sources: {row['selected']}. Failed searches: {row['failed']}.")
 
 
+def _article_blocks(rep):
+    """Keep order, attribution and citations identical in all three download formats."""
+    article = rep.get("writeup")
+    if article:
+        yield "h2", "Answer" if article["kind"] in ("data", "model") else "Evidence brief"
+        yield "body", article["answer"]
+        for section in article["sections"]:
+            yield "h2", section["heading"]
+            for paragraph in section["paragraphs"]:
+                yield "body", paragraph
+        credit = f"Written by a language model ({article['model']}). " if article["model"] else ""
+        yield "small", credit + article["note"]
+    elif rep.get("generated_summary"):
+        old = rep["generated_summary"]
+        yield "h2", "Summary"
+        yield "body", old["text"]
+        yield "small", f"Written by a language model ({old['model']})."
+    if rep["scope"].get("freshness"):
+        yield "small", rep["scope"]["freshness"]
+    if any(s.get("observations") for s in rep["sources"]):
+        yield "h2", "Annual data"
+        for line in _data_lines(rep):
+            yield "body", line
+    if rep["findings"]:
+        yield "h2", "Supporting passages"
+        for source in rep["sources"]:
+            findings = [f for f in rep["findings"] if f["sid"] == source["sid"]]
+            if not findings:
+                continue
+            yield "h3", f"{source['sid']}  {source['title']}"
+            for f in findings:
+                yield "body", f'"{f["text"]}" [{source["sid"]}] ({verify.STRENGTH_LABELS[f["strength"]]})'
+            for line in source.get("context", []):
+                yield "small", f'Context from {source["sid"]}  "{line}"'
+
+
 def render_markdown(rep):
     L = [f"# {rep['query']}", "", f"{rep['mode_label']}, {rep['generated_at'][:10]}. {len(rep['sources'])} sources selected.", ""]
-    if rep["scope"].get("freshness"):
-        L += [rep["scope"]["freshness"], ""]
-    if any(s.get("observations") for s in rep["sources"]):
-        L += ["## Annual data", ""] + list(_data_lines(rep)) + [""]
-    if rep.get("generated_summary"):
-        L += ["## Summary", "", rep["generated_summary"]["text"], "", f"_Written by a language model ({rep['generated_summary']['model']}) from the passages below. Check each claim against its source._", ""]
-    if rep["key_findings"]:
-        L += ["## Key findings", ""]
-        for f in rep["key_findings"]:
-            L.append(f"- \"{f['text']}\" {_cite(f)} ({verify.STRENGTH_LABELS[f['strength']]})")
-        L.append("")
-    L += ["## Findings by direction", ""]
-    for sec in rep["sections"]:
-        L += [f"### {sec['label']}", ""]
-        if not sec["findings"]:
-            L += ["No passage found.", ""]
-        for f in sec["findings"]:
-            L.append(f"- \"{f['text']}\" {_cite(f)} ({verify.STRENGTH_LABELS[f['strength']]})")
-        L.append("")
-    if rep["perspectives"]:
-        L += ["## What each kind of source says", ""]
-        for p in rep["perspectives"]:
-            L += [f"### {p['type']}", ""] + [f"- \"{f['text']}\" [{f['sid']}]" for f in p["findings"]] + [""]
+    for kind, line in _article_blocks(rep):
+        L += [{"h2": "## ", "h3": "### "}.get(kind, "") + line, ""]
     L += ["## Possible disagreements", ""]
     if rep["disagreements"]:
         for d in rep["disagreements"]:
@@ -274,25 +283,8 @@ def render_pdf(rep):
         return Paragraph(escape(_safe(text)), style)
 
     story = [P(rep["query"], h1), P(f"{rep['mode_label']}, {rep['generated_at'][:10]}. {len(rep['sources'])} sources selected.", small)]
-    if rep["scope"].get("freshness"):
-        story.append(P(rep["scope"]["freshness"], small))
-    if any(s.get("observations") for s in rep["sources"]):
-        story.append(P("Annual data", h2))
-        story.extend(P(line) for line in _data_lines(rep))
-    if rep.get("generated_summary"):
-        story += [P("Summary", h2), P(rep["generated_summary"]["text"]),
-                  P(f"Written by a language model ({rep['generated_summary']['model']}) from the passages below. Check each claim against its source.", small)]
-    if rep["key_findings"]:
-        story.append(P("Key findings", h2))
-        for f in rep["key_findings"]:
-            story.append(P(f"\"{f['text']}\" {_cite(f)} ({verify.STRENGTH_LABELS[f['strength']]})"))
-    story.append(P("Findings by direction", h2))
-    for sec in rep["sections"]:
-        story.append(P(sec["label"], h3))
-        if not sec["findings"]:
-            story.append(P("No passage found.", small))
-        for f in sec["findings"]:
-            story.append(P(f"\"{f['text']}\" {_cite(f)} ({verify.STRENGTH_LABELS[f['strength']]})"))
+    for kind, line in _article_blocks(rep):
+        story.append(P(line, {"h2": h2, "h3": h3, "small": small}.get(kind, body)))
     story.append(P("Possible disagreements", h2))
     if rep["disagreements"]:
         for d in rep["disagreements"]:
