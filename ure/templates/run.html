@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Researching - U-R-E{% endblock %}
+{% block head %}{% if run.status in ('queued', 'running') %}<noscript><meta http-equiv="refresh" content="5"></noscript>{% endif %}{% endblock %}
+{% block main %}
+<div class="page stagger" data-page="live" data-run="{{ run.id }}" data-last="{{ last_seq }}" data-status="{{ run.status }}">
+  <p class="crumb"><a href="/saved">{{ icon('save') }}Saved research</a> / {{ 'Research stopped' if run.status == 'error' else 'Research in progress' }}</p>
+  <h1 class="rq">{{ run.query }}</h1>
+  <p class="meta">{{ mode.label }}. Started {{ run.created|fdate }}.</p>
+  {% if run.status == 'error' %}
+  <p class="notice" role="alert">{{ run.error }}</p>
+  <form method="post" action="/research" class="again">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="query" value="{{ run.query }}">
+    <input type="hidden" name="mode" value="{{ run.mode }}">
+    <button class="btn primary" type="submit">Start again</button>
+  </form>
+  {% else %}
+  <ol class="rail" aria-label="Run stages">
+    <li data-step="understanding"><span class="dot"></span>Read</li>
+    <li data-step="planning"><span class="dot"></span>Plan</li>
+    <li data-step="searching"><span class="dot"></span>Search</li>
+    <li data-step="retrieving"><span class="dot"></span>Retrieve</li>
+    <li data-step="analyzing"><span class="dot"></span>Compare</li>
+    <li data-step="writing"><span class="dot"></span>Write</li>
+  </ol>
+  <p class="stage" id="stage" role="status" aria-live="polite">{{ run.stage }}</p>
+  <noscript><p class="notice">Live progress needs JavaScript. This page reloads every few seconds and shows the finished report when it is ready.</p></noscript>
+  <div class="live">
+    <section>
+      <h2>{{ icon('extensive') }}Search directions</h2>
+      <ol class="dirs" id="dirs"><li class="muted">Not planned yet.</li></ol>
+    </section>
+    <section>
+      <h2>{{ icon('book') }}Sources</h2>
+      <ul class="srcs" id="srcs"></ul>
+      <p class="muted" id="srcs-empty">No sources yet.</p>
+    </section>
+    <section class="wide">
+      <h2>{{ icon('history') }}Activity</h2>
+      <ol class="log" id="log"></ol>
+    </section>
+  </div>
+  <script type="application/json" id="events-init">{{ events|tojson }}</script>
+  {% endif %}
+</div>
+{% endblock %}

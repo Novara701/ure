@@ -1,0 +1,25 @@
+# Local research, SQLite files and signing keys
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+secret.key
+
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# Python environments, cache and test output
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local tooling
+.codegraph/
+.DS_Store

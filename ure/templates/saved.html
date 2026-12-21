@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Saved research - U-R-E{% endblock %}
+{% block main %}
+<div class="page narrow stagger">
+  <div class="section-title">
+    <h1>Saved research</h1>
+    <a class="btn primary" href="/">{{ icon('plus') }}New research</a>
+  </div>
+  <p class="lede">Reports are private to this browser and kept for {{ settings.retention_days }} days unless you delete them sooner.</p>
+  {% if runs %}
+  <ul class="runs full">
+    {% for r in runs %}
+    <li>
+      <div class="entry">
+        {{ icon(r.mode if r.mode in modes else 'book') }}
+        <div>
+          <a href="/r/{{ r.id }}">{{ r.query }}</a>
+          <span class="muted">{{ modes[r.mode].label if r.mode in modes else r.mode }}, {{ r.created|fdate }}{% if r.status != 'done' %}, {{ 'failed' if r.status == 'error' else 'in progress' }}{% endif %}</span>
+        </div>
+      </div>
+      <form method="post" action="/r/{{ r.id }}/delete">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="link" type="submit">Delete</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  <form method="post" action="/saved/delete-all" class="danger-zone">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn secondary" type="submit">Delete all my research</button>
+  </form>
+  {% else %}
+  <div class="empty">
+    {{ icon('save') }}
+    <h2>Nothing saved yet</h2>
+    <p>Ask a question and your report will appear here.</p>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

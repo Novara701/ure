@@ -1,0 +1,31 @@
+{% macro mark(status) -%}
+<svg class="mark m-{{ status }}" aria-hidden="true" focusable="false"><use href="#m-{{ status }}"/></svg>
+{%- endmacro %}
+
+{% macro tag(s) -%}
+<button type="button" class="tag" data-sid="{{ s.sid }}">{{ mark(s.status) }}<span class="tag-id">{{ s.sid }}</span><span class="tag-label">{{ LABELS[s.status] }}</span></button>
+{%- endmacro %}
+
+{% macro finding(f, src, run) -%}
+<div class="finding">
+  <div class="ftext">
+    <p class="passage">{{ f.text }}</p>
+    <div class="fmeta">{{ STRENGTH[f.strength] }}{% if f.independent > 1 %}. {{ f.independent }} independent sources{% endif %}.
+      <form class="inline" method="post" action="/research">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="parent" value="{{ run.id }}">
+        <input type="hidden" name="mode" value="quick">
+        <input type="hidden" name="query" value="{{ f.text[:300] }}">
+        <button class="link" type="submit">Investigate this</button>
+      </form>
+    </div>
+  </div>
+  <div class="fsrc" aria-label="Sources for this passage">
+    {% for sid in [f.sid] + (f.sources | reject('equalto', f.sid) | list) %}{{ tag(src[sid]) }}{% endfor %}
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro icon(name) -%}
+<svg class="icon icon-{{ name }}" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}

@@ -1,0 +1,42 @@
+{% from "_macros.html" import icon -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}U-R-E, the Universal Research Engine{% endblock %}</title>
+<meta name="description" content="{% block description %}Research a question and read a report where every claim links to the source it came from.{% endblock %}">
+<meta name="color-scheme" content="dark light">
+<script src="{{ asset('theme.js') }}"></script>
+{% if canonical %}<link rel="canonical" href="{{ canonical }}">{% endif %}
+<link rel="icon" href="{{ asset('favicon.svg') }}" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="preload" href="/static/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/InterDisplay-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+{% if has_font %}
+<link rel="stylesheet" href="/fonts.css">
+{% endif %}
+<link rel="stylesheet" href="{{ asset('ure.css') }}">
+{% block head %}{% endblock %}
+</head>
+<body>
+{% include "_marks.html" %}
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="word" href="/" aria-label="U-R-E home">{{ icon('brand') }}U-R-E</a>
+  <nav aria-label="Main">
+    <a href="/method"{% if request.path == '/method' %} aria-current="page"{% endif %}>{{ icon('book') }}Method</a>
+    <a class="library" href="/saved"{% if request.path == '/saved' %} aria-current="page"{% endif %}>{{ icon('save') }}<span>Saved research</span></a>
+    <button type="button" class="theme-switch" aria-label="Switch to light theme" hidden>{{ icon('sun') }}{{ icon('moon') }}</button>
+  </nav>
+</header>
+<main id="main">
+{% block main %}{% endblock %}
+</main>
+<footer class="foot">
+  <span class="muted">{{ icon('lock') }}Saved research is kept for {{ settings.retention_days }} days.</span>
+  <span class="foot-links"><a href="/terms">Terms</a><a href="/privacy">Privacy</a></span>
+</footer>
+<script src="{{ asset('ure.js') }}" defer></script>
+</body>
+</html>

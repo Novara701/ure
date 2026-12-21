@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_macros.html" import mark with context %}
+{% block title %}Method - U-R-E{% endblock %}
+{% block main %}
+<div class="page prose">
+  <h1>Method</h1>
+  <p class="lede">What U-R-E does when you start research, and what it does not do.</p>
+
+  <h2>What happens to a question</h2>
+  <ol class="steps">
+    <li><strong>It reads the question.</strong> It removes filler words, notices comparisons ("A versus B"), and guesses a subject area from keywords. This is a keyword match, not an understanding of the topic.</li>
+    <li><strong>It plans directions.</strong> The core question is always one direction. Others come from the subject area, and from the question itself when it compares two things or asks for recent developments. In modes with more than one round, later directions come from topics and phrases that recur in the records the first round returned.</li>
+    <li><strong>It searches.</strong> Every direction is sent to each provider at the same time. If a provider does not answer, the others carry on and the report says so.</li>
+    <li><strong>It picks sources to retrieve.</strong> Results are merged by DOI or title, scored by how many of the question's terms appear in the title and abstract, and mixed across providers. The mode sets how many are kept.</li>
+    <li><strong>It retrieves them.</strong> It requests the open-access copy and the publisher page where an address exists. It obeys robots.txt, never contacts private addresses, and limits file sizes. Wikipedia text comes directly from Wikipedia. When the original cannot be read, an abstract supplied by the provider is used if there is one.</li>
+    <li><strong>It extracts passages.</strong> It copies sentences that contain enough of the question's terms. Nothing is paraphrased, so every sentence in the findings exists in the source it is attached to.</li>
+    <li><strong>It labels each source.</strong> See the rules below.</li>
+    <li><strong>It compares sources.</strong> Similar passages are grouped. Sources from the same publisher, the same site, or with heavily overlapping text count as one origin. Passages that give different dates, different figures, or opposite statements about the same thing are flagged.</li>
+    <li><strong>It writes the report.</strong> The report is assembled from the copied passages, the labels and the counts from the run. {% if llm_enabled %}On this server a language model ({{ llm_label }}) may also write a short summary from those passages. Any sentence of it that does not cite a retrieved source is discarded, and the summary is marked as written by a model.{% else %}No language model is used on this server.{% endif %}</li>
+  </ol>
+
+  <h2>How a source gets its label</h2>
+  <dl class="legend">
+    {% for s in STATUSES %}<div>{{ mark(s) }}<dt>{{ LABELS[s] }}</dt><dd>{{ DEFINITIONS[s] }}</dd></div>{% endfor %}
+  </dl>
+  <ul class="plainlist">
+    <li><strong>Verified</strong> needs the original page or text to have been retrieved, a passage that answers the question to be found in it, and, when there is a DOI, Crossref to confirm that the DOI belongs to a work with the same title. Wikipedia articles are retrieved directly from Wikipedia, so they can be verified without a DOI.</li>
+    <li><strong>Partially verified</strong> means something is missing: only the provider's abstract was available, the DOI could not be confirmed, or the DOI record shows a different title.</li>
+    <li><strong>Unverified</strong> means text was retrieved but nothing in it answered the question closely enough to cite.</li>
+    <li><strong>Inaccessible</strong> means neither the original nor an abstract could be read. The reason is shown on the source.</li>
+    <li><strong>Conflicting</strong> is set when the automatic comparison flags a possible disagreement with another source. It says to read both, not that this source is wrong.</li>
+  </ul>
+
+  <h2>Strength labels on findings</h2>
+  <ul class="plainlist">
+    <li><strong>Strongly supported:</strong> at least two independent origins support a similar passage, and at least one of the sources was verified.</li>
+    <li><strong>Limited evidence:</strong> one origin, or sources that are not independent of each other.</li>
+    <li><strong>Emerging research:</strong> every supporting source was published in the last two years, with at most two origins.</li>
+    <li><strong>Disputed:</strong> the passage is part of a flagged disagreement.</li>
+  </ul>
+
+  <h2>What it does not do yet</h2>
+  <ul class="plainlist">
+    <li>It does not search the whole web, only the providers listed on the home page.</li>
+    <li>It does not follow the reference lists inside papers.</li>
+    <li>It works in English.</li>
+    <li>It cannot read pages that need a login, a paywall or a script to display, and it does not try to get around them.</li>
+    <li>Its labels describe what it could confirm. They do not decide whether a claim is true.</li>
+  </ul>
+</div>
+{% endblock %}

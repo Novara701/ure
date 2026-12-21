@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Terms of use - U-R-E{% endblock %}
+{% block description %}The rules for using U-R-E and what to expect from its reports.{% endblock %}
+{% block main %}
+{% set who = settings.operator or "the operator of this site" %}
+<div class="page prose">
+  <h1>Terms of use</h1>
+  <p class="lede">Last updated {{ settings.legal_date }}. By using U-R-E you agree to these terms.</p>
+
+  <h2>What U-R-E is</h2>
+  <p>U-R-E is a research tool run by {{ who }}. It searches public scholarly and encyclopedic sources, copies relevant passages, labels each source by what could be confirmed, and assembles a report. It is a starting point for your own reading, not a replacement for it.</p>
+
+  <h2>Reports are not advice</h2>
+  <ul class="plainlist">
+    <li>A label such as Verified means the automatic checks described on the <a href="/method">Method page</a> passed. It does not mean a claim is true.</li>
+    <li>Reports can miss sources, include irrelevant passages, or flag disagreements that are not real.</li>
+    <li>Nothing in a report is medical, legal, financial or other professional advice. Check anything important against the original sources before relying on it.</li>
+  </ul>
+
+  <h2>Using the service</h2>
+  <p>You agree not to:</p>
+  <ul class="plainlist">
+    <li>use U-R-E for anything unlawful, or to harass or harm others;</li>
+    <li>send automated or very large numbers of requests, or try to get around the limits on how much research one browser can start;</li>
+    <li>probe, scan or attack the service or the servers it contacts;</li>
+    <li>present a report as having been checked or endorsed by anyone who did not check or endorse it.</li>
+  </ul>
+
+  <h2>Content from other sources</h2>
+  <p>Passages in a report are short extracts copied from the sources named beside them, shown for research and with attribution. They belong to their authors and publishers. Wikipedia text is available under the Creative Commons Attribution-ShareAlike 4.0 licence, and each article lists its authors. If you reuse a passage, you are responsible for following the source's terms and for citing it properly.</p>
+
+  <h2>Your research</h2>
+  <p>Your questions and reports are stored as described in the <a href="/privacy">privacy policy</a>. You can delete them at any time.</p>
+
+  <h2>Availability and limits</h2>
+  <p>The service may be slow, limited or unavailable, particularly when the search providers it depends on are. Research is kept for {{ settings.retention_days }} days, and the number of requests per browser is limited.</p>
+
+  <h2>Liability</h2>
+  <p>To the extent the law allows, U-R-E is provided as it is, without promises about accuracy or availability, and {{ who }} is not liable for loss that results from relying on a report or from the service being unavailable. Nothing here limits rights you have by law that cannot be limited.</p>
+
+  <h2>Changes and contact</h2>
+  <p>If these terms change, the date at the top changes with them. Continuing to use U-R-E after a change means you accept it.{% if settings.governing_law %} These terms are governed by the law of {{ settings.governing_law }}.{% endif %}{% if settings.contact_email %} Questions can be sent to <a href="mailto:{{ settings.contact_email }}">{{ settings.contact_email }}</a>.{% else %} No contact address has been set on this server yet.{% endif %}</p>
+</div>
+{% endblock %}

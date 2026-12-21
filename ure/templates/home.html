@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% from "_macros.html" import mark, icon with context %}
+{% block head %}
+{% if has_font %}<link rel="preload" href="{{ font_url('Literata-Variable-Italic.woff2') }}" as="font" type="font/woff2" crossorigin>{% endif %}
+<script src="{{ asset('sky.js') }}" defer></script>
+{% endblock %}
+{% block main %}
+<div class="landing">
+  <div class="sky" aria-hidden="true">
+    <canvas class="stars"></canvas>
+    <canvas class="waves"></canvas>
+    <canvas class="dust"></canvas>
+  </div>
+  <div class="hero stagger">
+    <p class="kicker">Universal Research Engine</p>
+    <h1>Research a <em>question.</em></h1>
+    <p class="lede">Explore scholarly papers and reference articles in one report. <br>Every claim links to its source.</p>
+    {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
+    <form class="ask" method="post" action="/research">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="question">
+        <label for="q">{{ icon('search') }}<span class="sr">What do you want to investigate?</span></label>
+        <textarea id="q" name="query" rows="2" maxlength="{{ settings.max_query_chars }}" required placeholder="What do you want to investigate?">{{ query }}</textarea>
+        <span class="qcount" id="qcount"></span>
+      </div>
+      <div class="toolbar">
+        <fieldset class="modes">
+          <legend class="sr">Research mode</legend>
+          {% for key, m in modes.items() %}
+          <input type="radio" name="mode" id="mode-{{ key }}" value="{{ key }}" aria-describedby="note-{{ key }}"{% if key == selected %} checked{% endif %}>
+          <label for="mode-{{ key }}">{{ icon(key) }}{{ key|capitalize }}</label>
+          <span class="mode-hint" id="note-{{ key }}">{{ m.note }}</span>
+          {% endfor %}
+        </fieldset>
+        <button class="btn primary go" type="submit">Start research {{ icon('arrow') }}</button>
+      </div>
+    </form>
+    <div class="examples" hidden>
+      <span>Try asking</span>
+      {% for glyph, label, short, example in [
+        ('moon', 'Sleep and memory', 'Sleep', 'How does sleep affect memory consolidation?'),
+        ('planet', 'Life on Mars', 'Life on Mars', 'What evidence is there for past life on Mars?'),
+        ('dna', 'Gene editing', 'CRISPR', 'How does CRISPR gene editing work?')
+      ] %}
+      <button type="button" data-example="{{ example }}">{{ icon(glyph) }}<span class="long-label">{{ label }}</span><span class="short-label">{{ short }}</span></button>
+      {% endfor %}
+    </div>
+    {% if providers %}
+    <section class="providers" aria-label="Search providers">
+      <p>Searches across</p>
+      <div>
+        {% for p in providers %}
+        <a class="provider {{ p.name|lower }}" href="#providers">
+          {% if p.name == 'OpenAlex' %}
+          <svg viewBox="0 0 32 32" aria-hidden="true"><g fill="currentColor">{% for x,y in [(16,5),(6.5,10.5),(25.5,10.5),(6.5,21.5),(25.5,21.5),(16,27),(16,16)] %}<circle cx="{{ x }}" cy="{{ y }}" r="4.6"/>{% endfor %}</g></svg>
+          {% elif p.name == 'Crossref' %}
+          <svg viewBox="0 0 24 28" aria-hidden="true" fill="currentColor"><path d="M1 1 23 6v7L1 8zM1 14l22 5v7L1 21z"/><path d="M1 14l22-8v7L1 21z" opacity=".6"/></svg>
+          {% endif %}
+          {{ p.name }}
+        </a>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+  </div>
+</div>
+
+<div class="page home-details">
+  <section class="recent">
+    <div class="section-title">
+      <h2>{{ icon('history') }}Recent research</h2>
+      <a href="/saved">View all {{ icon('arrow') }}</a>
+    </div>
+    {% if recent %}
+    <ul class="runs">
+      {% for r in recent %}
+      <li><a href="/r/{{ r.id }}">{{ r.query }}</a> <span class="muted">{{ modes[r.mode].label if r.mode in modes else r.mode }}, {{ r.created|fdate }}{% if r.status != 'done' %}, {{ 'failed' if r.status == 'error' else 'in progress' }}{% endif %}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">Nothing yet. Finished research is listed here.</p>
+    {% endif %}
+  </section>
+  <div class="two">
+    <section id="providers">
+      <h2>{{ icon('book') }}Where it searches</h2>
+      <dl class="plain">
+        {% for p in providers %}
+        <div><dt>{{ p.name }}</dt><dd>{{ p.role }}</dd></div>
+        {% endfor %}
+      </dl>
+      <p class="honest">Results depend on what these providers index and which articles U-R-E can access.</p>
+      <a class="method-link" href="/method">Read the method {{ icon('arrow') }}</a>
+    </section>
+    <section>
+      <h2>{{ icon('shield') }}How each source is labeled</h2>
+      <dl class="legend">
+        {% for s in STATUSES %}
+        <div>{{ mark(s) }}<dt>{{ LABELS[s] }}</dt><dd>{{ DEFINITIONS[s] }}</dd></div>
+        {% endfor %}
+      </dl>
+    </section>
+  </div>
+</div>
+{% endblock %}

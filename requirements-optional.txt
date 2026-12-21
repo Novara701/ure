@@ -1,0 +1,6 @@
+# Reads PDFs that publishers or repositories serve. Pure Python.
+pypdf>=4.0
+# Enables the PDF export button. Without it, use Markdown or the browser's Save as PDF.
+reportlab>=4.0
+# Production server
+gunicorn>=22.0

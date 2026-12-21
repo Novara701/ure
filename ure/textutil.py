@@ -1,0 +1,189 @@
+"""Small, dependency-light text helpers used across the pipeline."""
+import html as htmllib
+import io
+import re
+from urllib.parse import urlparse
+
+STOP = frozenset(
+    """a about above after again against all also am an and any are as at be because been before being below
+    between both but by can could did do does doing down during each few for from further had has have having he
+    her here hers him his how i if in into is it its just me more most my no nor not now of off on once only or
+    other our out over own same she should so some such than that the their theirs them then there these they this
+    those through to too under until up very was we were what when where which while who whom why will with would
+    you your yours""".split()
+)
+FILLER = frozenset(
+    """please investigate examine research explain describe discuss analyze analyse tell find look give show
+    information about regarding""".split()
+)
+
+_WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)?", re.U)
+_ABBR = {
+    "dr", "mr", "mrs", "ms", "prof", "sr", "jr", "st", "vs", "etc", "e.g", "i.e", "fig", "no", "vol", "al",
+    "inc", "ltd", "co", "u.s", "u.k", "approx", "ca", "cf", "pp", "ed", "eds",
+}
+_YEAR = re.compile(r"\b(1[0-9]{3}|20[0-9]{2})\b")
+_NUMBER = re.compile(r"\b\d[\d,]*(?:\.\d+)?%?")
+NEGATIONS = {"not", "no", "never", "none", "neither", "nor", "cannot", "without", "fails", "failed", "denied", "denies"}
+
+
+def tokens(text):
+    return [w.lower().replace("\u2019", "'") for w in _WORD.findall(text or "")]
+
+
+def stem(w):
+    if len(w) > 5 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 5 and w.endswith("ing"):
+        return w[:-3]
+    if len(w) > 4 and w.endswith("ed"):
+        return w[:-2]
+    if len(w) > 4 and w.endswith("es") and w[-3] in "sxz":
+        return w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def content_terms(text):
+    out = []
+    for w in tokens(text):
+        if w in STOP or w in FILLER:
+            continue
+        if w.isdigit() and len(w) != 4:
+            continue
+        if len(w) < 2:
+            continue
+        out.append(stem(w))
+    return out
+
+
+def term_set(text):
+    return set(content_terms(text))
+
+
+def split_sentences(text):
+    text = re.sub(r"\s+", " ", text or "").strip()
+    out, start = [], 0
+    for m in re.finditer(r"[.!?][\"'\u201d\u2019)\]]*\s+(?=[\"'\u201c\u2018(\[]?[A-Z0-9])", text):
+        end = m.end()
+        chunk = text[start:end].strip()
+        last = chunk.rstrip(".!?\"'\u201d\u2019)] ").rsplit(" ", 1)[-1].lower().rstrip(".")
+        if last in _ABBR or re.fullmatch(r"[a-z]", last or "x"):
+            continue
+        out.append(chunk)
+        start = end
+    tail = text[start:].strip()
+    if tail:
+        out.append(tail)
+    return out
+
+
+def years_in(text):
+    return set(_YEAR.findall(text or ""))
+
+
+def figures_in(text):
+    found = set()
+    for raw in _NUMBER.findall(text or ""):
+        if re.fullmatch(r"(1[0-9]{3}|20[0-9]{2})", raw):
+            continue
+        found.add(raw.replace(",", ""))
+    return found
+
+
+def has_negation(text):
+    for t in tokens(text):
+        if t in NEGATIONS or t.endswith("n't"):
+            return True
+    return False
+
+
+def shingles(text, n=5):
+    toks = tokens(text)
+    if len(toks) < n:
+        return {" ".join(toks)} if toks else set()
+    return {" ".join(toks[i:i + n]) for i in range(len(toks) - n + 1)}
+
+
+def jaccard(a, b):
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def normalize_title(title):
+    return " ".join(sorted(term_set(title)))
+
+
+def title_similarity(a, b):
+    return jaccard(term_set(a), term_set(b))
+
+
+def clean_markup(text):
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    text = htmllib.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"^(abstract|summary)[:.\s]+", "", text, flags=re.I)
+
+
+def host_of(url):
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def registered_domain(url_or_host):
+    host = host_of(url_or_host) if "/" in url_or_host else url_or_host.lower()
+    host = host[4:] if host.startswith("www.") else host
+    parts = host.split(".")
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in {"co", "com", "org", "gov", "ac", "edu", "net"}:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+
+
+def html_to_paragraphs(raw):
+    """Return (title, paragraphs) from HTML bytes or text."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(raw, "html.parser")
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "svg", "iframe", "button"]):
+        tag.decompose()
+    root = soup.find("article") or soup.find("main") or soup.body or soup
+    seen, paras = set(), []
+    for el in root.find_all(["p", "li", "blockquote"]):
+        txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True))
+        if len(txt) >= 60 and txt not in seen:
+            seen.add(txt)
+            paras.append(txt)
+    return title, paras
+
+
+def pdf_to_text(raw, max_pages=12):
+    """Return text from PDF bytes, or raise RuntimeError with a plain reason."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        raise RuntimeError("PDF reading is not installed on this server")
+    try:
+        reader = PdfReader(io.BytesIO(raw))
+        chunks = []
+        for page in reader.pages[:max_pages]:
+            chunks.append(page.extract_text() or "")
+    except Exception:
+        raise RuntimeError("the PDF could not be read")
+    text = "\n".join(chunks)
+    text = re.sub(r"-\n(?=[a-z])", "", text)
+    text = re.sub(r"\n{2,}", "\u0000", text)
+    text = re.sub(r"\s*\n\s*", " ", text)
+    text = text.replace("\u0000", "\n")
+    return text
+
+
+def readable_ratio(s):
+    if not s:
+        return 0.0
+    letters = sum(1 for c in s if c.isalpha() or c == " ")
+    return letters / len(s)
