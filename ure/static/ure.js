@@ -138,7 +138,21 @@
     if (init) {
       JSON.parse(init.textContent).forEach(function (e) { if (handlers[e.kind]) handlers[e.kind](e.payload); });
     }
-    if (typeof EventSource !== 'undefined') {
+    if (live.hasAttribute('data-streamed')) {
+      // Each template arrives in the original POST, before the final report redirect.
+      var consume = function () {
+        document.querySelectorAll('template[data-progress]').forEach(function (part) {
+          JSON.parse(part.content.textContent).forEach(function (e) {
+            if (e.kind !== 'done' && e.kind !== 'failed' && handlers[e.kind]) handlers[e.kind](e.payload);
+          });
+          part.remove();
+        });
+      };
+      var observer = new MutationObserver(consume);
+      observer.observe(document.body, { childList: true, subtree: true });
+      consume();
+      document.addEventListener('DOMContentLoaded', function () { observer.disconnect(); });
+    } else if (typeof EventSource !== 'undefined') {
       var es = new EventSource('/r/' + run + '/events?after=' + (live.getAttribute('data-last') || '0'));
       Object.keys(handlers).forEach(function (kind) {
         es.addEventListener(kind, function (ev) {

@@ -24,3 +24,6 @@ htmlcov/
 # Local tooling
 .codegraph/
 .DS_Store
+
+# Local Vercel project link
+.vercel/

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "flask",
+  "crons": [{"path": "/internal/prune", "schedule": "0 3 * * *"}],
+  "functions": {
+    "app.py": {
+      "maxDuration": 300,
+      "includeFiles": "ure/{templates,static}/**"
+    }
+  }
+}

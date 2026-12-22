@@ -2,3 +2,6 @@ Flask>=3.0
 requests>=2.31
 beautifulsoup4>=4.12
 python-dotenv>=1.0
+reportlab>=4.0
+pypdf>=4.0
+vercel-blob>=0.6.5,<0.7

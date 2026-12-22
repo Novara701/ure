@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Researching - U-R-E{% endblock %}
-{% block head %}{% if run.status in ('queued', 'running') %}<noscript><meta http-equiv="refresh" content="5"></noscript>{% endif %}{% endblock %}
+{% block head %}{% if not streamed and run.status in ('queued', 'running') %}<noscript><meta http-equiv="refresh" content="5"></noscript>{% endif %}{% endblock %}
 {% block main %}
-<div class="page stagger" data-page="live" data-run="{{ run.id }}" data-last="{{ last_seq }}" data-status="{{ run.status }}">
+<div class="page stagger" data-page="live"{% if streamed %} data-streamed{% endif %} data-run="{{ run.id }}" data-last="{{ last_seq }}" data-status="{{ run.status }}">
   <p class="crumb"><a href="/saved">{{ icon('save') }}Saved research</a> / {{ 'Research stopped' if run.status == 'error' else 'Research in progress' }}</p>
   <h1 class="rq">{{ run.query }}</h1>
   <p class="meta">{{ mode.label }}. Started {{ run.created|fdate }}.</p>
@@ -24,7 +24,7 @@
     <li data-step="writing"><span class="dot"></span>Write</li>
   </ol>
   <p class="stage" id="stage" role="status" aria-live="polite">{{ run.stage }}</p>
-  <noscript><p class="notice">Live progress needs JavaScript. This page reloads every few seconds and shows the finished report when it is ready.</p></noscript>
+  <noscript><p class="notice">Keep this page open. The finished report will appear when it is ready.</p></noscript>
   <div class="live">
     <section>
       <h2>{{ icon('extensive') }}Search directions</h2>

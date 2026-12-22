@@ -37,6 +37,6 @@
   <span class="muted">{{ icon('lock') }}Saved research is kept for {{ settings.retention_days }} days.</span>
   <span class="foot-links"><a href="/terms">Terms</a><a href="/privacy">Privacy</a></span>
 </footer>
-<script src="{{ asset('ure.js') }}" defer></script>
+<script src="{{ asset('ure.js') }}"{% if not streamed %} defer{% endif %}></script>
 </body>
 </html>

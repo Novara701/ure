@@ -36,8 +36,6 @@ Set environment variables before starting the server, then restart it when they 
     pkg update && pkg install python git
     cd ure
     pip install -r requirements.txt
-    pip install pypdf          # optional: lets it read PDFs
-    pip install reportlab      # optional: enables the PDF export button
     export URE_CONTACT_EMAIL=you@example.com
     python tools/live_check.py # checks the real APIs from your connection
     python run.py
@@ -45,6 +43,17 @@ Set environment variables before starting the server, then restart it when they 
 Open http://127.0.0.1:8000 in the phone's browser.
 
 The live check sends sample queries to the enabled providers. It returns a nonzero status if any check fails. A timeout or rate limit can affect a single service while other providers still work.
+
+## Deploy on Vercel
+
+The Flask entrypoint is `app.py`. Local development with `python run.py` continues to use SQLite. On Vercel, a research request streams progress while it runs. Keep the page open until the report appears. The app saves the completed report and its activity log in private Vercel Blob storage. Local reports and environment files are excluded from uploads.
+
+1. Link the Vercel project to a **private** Blob store. Use the default OIDC connection with `BLOB_STORE_ID` or a server-only `BLOB_READ_WRITE_TOKEN`.
+2. Set separate, random production secrets for `URE_SECRET` and `CRON_SECRET`. Keep `URE_SECRET` stable across deployments because it determines the private browser namespace. The daily cleanup job removes expired objects.
+3. Set the hosted writer variables described below in the production environment. Keep the API key sensitive. Every visitor who runs a report can consume the configured provider's quota. Rate limits and the search cache are local to each running instance.
+4. Deploy with `vercel deploy --prod`. Check `/healthz`, run a question, reopen it in Saved research and try a PDF export.
+
+The hosted configuration reserves part of the five-minute request window for writing and storage. The maximum search budget is 95 seconds and the hosted writer read timeout is capped at 165 seconds. Slow services or long queues can still exceed the request limit.
 
 ## Before it goes public
 

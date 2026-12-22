@@ -34,7 +34,7 @@ LITERATA_FACES = (
 )
 
 
-def create_app(settings=None, ctx=None):
+def create_app(settings=None, ctx=None, *, archive=None):
     settings = settings or Settings()
     ctx = ctx or Context(settings)
     here = Path(__file__).parent
@@ -42,6 +42,7 @@ def create_app(settings=None, ctx=None):
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
     app.config["JSON_SORT_KEYS"] = False
     app.ure = ctx
+    library = archive or ctx.db
     if settings.trust_proxy:
         from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -85,8 +86,11 @@ def create_app(settings=None, ctx=None):
         q.append(now)
         return True
 
+    def read_run(run_id):
+        return archive.read(g.uid, run_id) if archive else ctx.db.get_run(run_id)
+
     def owned_run(run_id):
-        run = ctx.db.get_run(run_id)
+        run = read_run(run_id)
         if not run or run["uid"] != g.uid:
             abort(404)
         return run
@@ -153,7 +157,8 @@ def create_app(settings=None, ctx=None):
     # pages
     @app.get("/")
     def home():
-        return render_template("home.html", recent=ctx.db.list_runs(g.uid, 5), selected="standard", query="", error=None)
+        recent = [] if g.new_uid else library.list_runs(g.uid, 5)
+        return render_template("home.html", recent=recent, selected="standard", query="", error=None)
 
     @app.post("/research")
     def start():
@@ -166,10 +171,10 @@ def create_app(settings=None, ctx=None):
         elif len(query) > settings.max_query_chars:
             error = f"Keep the question under {settings.max_query_chars} characters."
         if error:
-            return render_template("home.html", recent=ctx.db.list_runs(g.uid, 5), selected=mode, query=query, error=error), 400
+            return render_template("home.html", recent=library.list_runs(g.uid, 5), selected=mode, query=query, error=error), 400
         parent_id, exclude = None, []
         if request.form.get("parent"):
-            parent = ctx.db.get_run(request.form["parent"])
+            parent = read_run(request.form["parent"])
             if not parent or parent["uid"] != g.uid:
                 abort(400)
             parent_id = parent["id"]
@@ -182,6 +187,36 @@ def create_app(settings=None, ctx=None):
             resp.headers["Retry-After"] = str(settings.rate_window)
             return resp
         run_id = ctx.db.create_run(g.uid, query, mode, parent_id, exclude)
+        if archive:
+            # Keep the invocation alive until the result is durable, even on a cold instance.
+            run = ctx.db.get_run(run_id)
+            initial = render_template("run.html", run=run, mode=settings.modes[mode],
+                                      events=[], last_seq=0, streamed=True)
+            target = url_for("run_page", run_id=run_id)
+
+            def stream():
+                yield initial.rsplit("</body>", 1)[0]
+                worker = ctx.start(run_id)
+                last = 0
+                while worker.is_alive():
+                    updates = ctx.db.events_after(run_id, last)
+                    if updates:
+                        last = updates[-1]["seq"]
+                        yield f"<template data-progress>{escape(json.dumps(updates))}</template>"
+                    else:
+                        yield "<!-- waiting -->"
+                    worker.join(.5)
+                finished = ctx.db.get_run(run_id)
+                try:
+                    archive.save(finished, ctx.db.events_after(run_id))
+                except Exception as exc:
+                    app.logger.error("Could not archive the report (%s)", type(exc).__name__)
+                    yield '<p role="alert">Unable to save this report. Please try again later.</p></body></html>'
+                    return
+                yield f'<meta http-equiv="refresh" content="0;url={target}"><a href="{target}">Open report</a></body></html>'
+
+            return Response(stream_with_context(stream()), mimetype="text/html",
+                            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
         ctx.start(run_id)
         return redirect(url_for("run_page", run_id=run_id), 303)
 
@@ -189,7 +224,7 @@ def create_app(settings=None, ctx=None):
     def run_page(run_id):
         run = owned_run(run_id)
         cfg = settings.modes.get(run["mode"], settings.modes["standard"])
-        events = ctx.db.events_after(run_id, 0)
+        events = run["events"] if archive else ctx.db.events_after(run_id, 0)
         if run["status"] != "done" or not run.get("report"):
             last = events[-1]["seq"] if events else 0
             return render_template("run.html", run=run, mode=cfg, events=events, last_seq=last)
@@ -199,17 +234,20 @@ def create_app(settings=None, ctx=None):
         for f in rep["findings"]:
             passages[f["sid"]].append(f["text"])
         dialog_data = {sid: dict(s, passages=passages[sid]) for sid, s in src.items()}
-        parent = ctx.db.get_run(run["parent_id"]) if run.get("parent_id") else None
+        parent = read_run(run["parent_id"]) if run.get("parent_id") else None
         if parent and parent["uid"] != g.uid:
             parent = None
         log_lines = [e["payload"]["text"] for e in events if e["kind"] == "log"]
         return render_template(
             "report.html", run=run, rep=rep, src=src, dialog_data=dialog_data, parent=parent,
-            children=ctx.db.children(run_id, g.uid), log_lines=log_lines, plan=run.get("plan") or [],
+            children=([r for r in archive.list_runs(g.uid) if r["parent_id"] == run_id]
+                      if archive else ctx.db.children(run_id, g.uid)), log_lines=log_lines, plan=run.get("plan") or [],
         )
 
     @app.get("/r/<run_id>/events")
     def events(run_id):
+        if archive:
+            abort(404)
         owned_run(run_id)
         try:
             after = int(request.args.get("after") or request.headers.get("Last-Event-ID") or 0)
@@ -267,17 +305,21 @@ def create_app(settings=None, ctx=None):
     @app.post("/r/<run_id>/delete")
     def delete_run(run_id):
         csrf_ok()
-        if not ctx.db.delete_run(run_id, g.uid):
+        if not library.delete_run(run_id, g.uid):
             abort(404)
+        if archive:
+            ctx.db.delete_run(run_id, g.uid)
         return redirect(url_for("saved"), 303)
 
     @app.get("/saved")
     def saved():
-        return render_template("saved.html", runs=ctx.db.list_runs(g.uid, 200))
+        return render_template("saved.html", runs=library.list_runs(g.uid, 200))
 
     @app.post("/saved/delete-all")
     def delete_all():
         csrf_ok()
+        if archive:
+            archive.delete_all(g.uid)
         ctx.db.delete_all(g.uid)
         return redirect(url_for("saved"), 303)
 
