@@ -26,17 +26,20 @@ STRENGTH_LABELS = {
 }
 
 _TYPE_MAP = {
+    "blog": "Blog article", "social": "Public post",
     "article": "Academic publication", "journal-article": "Academic publication",
     "proceedings-article": "Conference paper", "book": "Book", "book-chapter": "Book chapter",
     "monograph": "Book", "edited-book": "Book", "reference-book": "Book", "preprint": "Preprint",
     "posted-content": "Preprint", "dissertation": "Thesis", "report": "Institutional report",
     "report-series": "Institutional report", "dataset": "Dataset", "review": "Academic publication",
-    "encyclopedia": "Encyclopedia", "web": "Web page", "news": "News article", "primary": "Primary text",
+    "encyclopedia": "Encyclopedia", "reference": "Event archive", "web": "Web page", "news": "News article", "primary": "Primary text",
 }
 
 
 def classify(cand):
     kind = (cand.kind or "").lower()
+    if kind == "social":
+        return _TYPE_MAP[kind]
     if cand.provider == "Wikipedia":
         return "Encyclopedia"
     host = textutil.host_of(cand.oa_url or cand.url)

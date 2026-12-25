@@ -51,8 +51,8 @@ class Settings:
         self.secure_cookies = self.base_url.startswith("https://") or _env("URE_SECURE_COOKIES") == "1"
         self.trust_proxy = _env("URE_TRUST_PROXY") == "1"
         self.max_concurrent_runs = _int("URE_MAX_CONCURRENT_RUNS", 2)
-        self.rate_runs = _int("URE_RATE_RUNS", 6)
-        self.rate_window = _int("URE_RATE_WINDOW_SECONDS", 600)
+        self.rate_runs = max(0, _int("URE_RATE_RUNS", 12))
+        self.rate_window = max(1, _int("URE_RATE_WINDOW_SECONDS", 300))
         self.retention_days = _int("URE_RETENTION_DAYS", 90)
         self.log_retention_days = _int("URE_LOG_RETENTION_DAYS", 30)
         self.http_timeout = _int("URE_HTTP_TIMEOUT", 12)
@@ -60,6 +60,9 @@ class Settings:
         self.max_query_chars = 500
         self.pace_seconds = 0.4
         self.backoff = 1.0
+        self.reddit_token = _env("URE_REDDIT_ACCESS_TOKEN")
+        self.x_token = _env("URE_X_BEARER_TOKEN")
+        self.tavily_key = _env("URE_TAVILY_API_KEY")
         self.brave_key = _env("URE_BRAVE_API_KEY")
         self.searxng_url = _env("URE_SEARXNG_URL").rstrip("/")
         self.openalex_key = _env("URE_OPENALEX_API_KEY")

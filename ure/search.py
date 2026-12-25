@@ -1,19 +1,59 @@
 """Choose search endpoints per question, then balance relevance, freshness and variety."""
 import datetime
 import math
+import re
 from collections import Counter
 
 from . import comparison, textutil, verify
+from .community import Community, DevCommunity, HackerNews, social_url
+from .publishers import Publisher, shortlist
 from .indicators import WorldBank, indicator_codes
-from .providers import EuropePMC, GDELT, NewsFeed, Wikisource
+from .providers import EuropePMC, GDELT, NewsFeed, Wikisource, Wikipedia, WebSearch, InternetArchive, StackExchange
+from .year_review import OnThisDay
 
 
 def select_providers(providers, an):
+    if an.get("review_year"):
+        return [p for p in providers if isinstance(p, (Wikipedia, OnThisDay))
+                or (isinstance(p, WebSearch) and p.kind == "web" and not isinstance(p, StackExchange))]
+    if an.get("discussion") and an.get("platform"):
+        # A platform-specific request only needs that index and its shared links.
+        name = "x" if an["platform"] == "twitter" else an["platform"]
+        return [p for p in providers if isinstance(p, Community) and p.name.lower() == name]
     topic = an["discipline"]
-    news = an["needs_current"] or (topic in {"news", "sports", "economics"} and not textutil.years_in(an["query"]))
+    news = (an["needs_current"] or str(datetime.date.today().year) in an["terms"]
+            or (topic in {"news", "sports", "economics"} and not textutil.years_in(an["query"])))
     academic = set(an["terms"]) & {"journal", "paper", "study", "trial"}
     selected = []
+    editions = shortlist(providers, an)
+    technical = topic == "technology" or bool(set(an["terms"]) & {"linux", "docker", "react", "sql", "git", "rust"})
     for p in providers:
+        if isinstance(p, Publisher):
+            if p.name in editions:
+                if p.name == "ESPN" and "football" in an["terms"] and "nfl" not in an["terms"]:
+                    p = NewsFeed(p.name, p.role, "https://www.espn.com/espn/rss/soccer/news", "football")
+                selected.append(p)
+            continue
+        if isinstance(p, DevCommunity):
+            if technical and not textutil.years_in(an["subject"]):
+                selected.append(p)
+            continue
+        if isinstance(p, Community):
+            if an["terms"] and (an.get("discussion") or (
+                    (news or technical) and not an.get("ranking") and not textutil.years_in(an["subject"])
+                    and (technical or not isinstance(p, HackerNews)))):
+                selected.append(p)
+            continue
+        if an.get("discussion") and not isinstance(p, WebSearch):
+            continue
+        if isinstance(p, InternetArchive) and topic not in {"history", "law", "religion", "government", "society"}:
+            continue
+        if isinstance(p, StackExchange) and not (set(an["terms"]) & {
+                "program", "python", "javascript", "typescript", "java", "sql", "html", "css", "react", "flask",
+                "docker", "kubernetes", "git", "compiler", "code", "linux", "django", "nodejs", "php", "rust"}):
+            continue
+        if isinstance(p, OnThisDay):
+            continue
         if an["headlines"] and not an["terms"] and not isinstance(p, NewsFeed):
             continue
         if an["headlines"] and not academic and p.name in ("OpenAlex", "Crossref", "Wikisource", "Europe PMC"):
@@ -36,6 +76,13 @@ def select_providers(providers, an):
                         path, category = "sport/" + sport, sport
                         break
             p = NewsFeed(p.name, p.role, f"https://feeds.bbci.co.uk/{path}/rss.xml", category)
+        if isinstance(p, NewsFeed) and p.name == "The Guardian":
+            path = {"sports": "sport", "economics": "business", "technology": "technology",
+                    "science": "science", "environment": "environment"}.get(topic, "world")
+            if topic == "sports" and "football" in an["terms"]:
+                path = "football"
+            p = NewsFeed(p.name, p.role, f"https://www.theguardian.com/{path}/rss",
+                         "sports" if path == "sport" else path)
         selected.append(p)
     return selected
 
@@ -43,8 +90,18 @@ def select_providers(providers, an):
 def tasks_for(providers, directions, an, counts, rounds_left=0):
     profile_search = an.get("ranking") and an["ranking"]["role"] and any(p.name == "Wikipedia" for p in providers)
     for direction in directions:
-        for query in direction["queries"]:
+        for query in (direction["queries"][:1] if an.get("review_year") else direction["queries"]):
             for provider in providers:
+                lookup = query
+                if an.get("review_year"):
+                    if isinstance(provider, Wikipedia):
+                        lookup = direction["calendar"]
+                    elif isinstance(provider, OnThisDay):
+                        lookup = direction["archive"]
+                        if not lookup:
+                            continue
+                    if lookup not in direction["queries"]:
+                        direction["queries"].append(lookup)
                 cap = getattr(provider, "max_queries", None)
                 if profile_search and rounds_left == 0:
                     # Leave room to search by names discovered in the reference results.
@@ -58,7 +115,7 @@ def tasks_for(providers, directions, an, counts, rounds_left=0):
                     continue
                 counts[provider.name] += 1
                 # RSS filtering needs the complete time phrases from the original subject.
-                yield provider, direction, an["subject"] if isinstance(provider, NewsFeed) else query
+                yield provider, direction, an["subject"] if isinstance(provider, (NewsFeed, Community, DevCommunity)) else lookup
 
 
 def relevance(cand, an):
@@ -67,8 +124,54 @@ def relevance(cand, an):
     terms = set(an["terms"])
     title = textutil.term_set(cand.title)
     body = title | textutil.term_set(cand.abstract[:2500] + " " + cand.snippet)
-    if cand.kind == "news":
+    if cand.kind == "social":
+        if not an.get("discussion") or not cand.post_text or not cand.published:
+            return 0
+        # The post itself must mention the topic. A thread title is insufficient.
+        post_terms = textutil.term_set(cand.post_text)
+        if not terms or len(terms & post_terms) / len(terms) < .6:
+            return 0
+        years = textutil.years_in(an["subject"])
+        if years and cand.published[:4] not in years:
+            return 0
+        if an["needs_current"] and not years:
+            age = (datetime.datetime.now(datetime.timezone.utc).date() - datetime.date.fromisoformat(cand.published)).days
+            if not 0 <= age <= 14:
+                return 0
+        # Prefer discussions centered on the topic over passing mentions.
+        early = textutil.term_set(cand.post_text[:110])
+        return (2.1 + len(terms & post_terms) / len(terms)
+                + .4 * len(terms & title) / len(terms) + .3 * len(terms & early) / len(terms))
+    if cand.kind in {"web", "news", "blog"} and social_url(cand.url):
+        return 0
+    if cand.kind in {"news", "blog"}:
         body |= textutil.term_set(" ".join(cand.topics))
+    if an["headlines"]:
+        title = textutil.discovery_terms(cand.title)
+        body |= title | textutil.discovery_terms(cand.snippet)
+        # A story about a different country or subject should not win on freshness alone.
+        requirements = terms - textutil.years_in(an["subject"])
+        if len(requirements) == 2 and not requirements <= body:
+            return 0
+        if len(requirements) >= 2 and not requirements & title:
+            # A local publisher may also cover foreign stories. Don't infer
+            # a geographic connection from the outlet alone.
+            places = requirements & {"nigeria", "nigerian", "africa", "african"}
+            if places and not places & textutil.discovery_terms(cand.snippet + " " + cand.abstract[:500]):
+                return 0
+    if an.get("review_year"):
+        if cand.events or cand.text_origin == "year":
+            return 5.0
+        if title & {"ticket", "bet", "betting", "bett", "odds", "upcom", "sale", "register", "calendar"}:
+            return 0
+        if cand.provider == "Wikipedia references" and len(cand.topics) >= 3:
+            return 2.1
+        if cand.provider == "On This Day":
+            return 1.8
+        # A bare year in a result is insufficient for a retrospective.
+        if terms & body and title & textutil.term_set("timeline highlights review recap milestones breakthroughs"):
+            return 1.3
+        return 0
     spec = an.get("ranking")
     if spec:
         if cand.focus:
@@ -84,14 +187,29 @@ def relevance(cand, an):
             return 0
         if spec["role"] and not (body & set(spec["indicators"]) or spec["metric"] in cand.title.lower()):
             return 0
+    if an["intent"] == "define" and terms and cand.abstract:
+        # A definition in the opening carries more weight than matching words scattered through a title.
+        lead = textutil.split_sentences(cand.abstract[:600])[:2]
+        for sentence in lead:
+            if not terms <= textutil.term_set(sentence):
+                continue
+            parts = re.split(r"\b(?:is|are|was|were)\b", sentence, maxsplit=1, flags=re.I)
+            if len(parts) == 2 and (textutil.term_set(parts[0]) == terms or
+                    (parts[1].strip().lower().startswith("the ") and terms <= textutil.term_set(parts[1].split(",")[0]))):
+                return 3.0
     n = max(len(terms), 1)
     overlap = len(terms & body) / n
     # Headline-only queries can list dated feed entries without fabricating passages.
     if cand.kind == "news" and cand.published and not terms and an["headlines"]:
         overlap = 1
-    if not overlap:
+    subjects = terms - textutil.years_in(an["query"])
+    if not overlap or (subjects and not subjects & body):
         return 0
     score = overlap + .3 * len(terms & title) / n
+    if cand.kind == "blog" and an.get("blogs"):
+        score += .65
+    if cand.provider == "Wikipedia references":
+        score += .18
     if comparison.subject_terms(cand.title, an.get("compare")):
         score = max(score, .65)
     score += min(.1, .02 * math.log10(1 + max(cand.cited_by, 0)))
@@ -103,7 +221,7 @@ def relevance(cand, an):
             score += .55
         elif cand.year and cand.year < today.year - 1:
             score *= .55
-        if cand.kind == "news":
+        if cand.kind in {"news", "blog"}:
             score += .3
         elif an["headlines"] and not cand.published:
             score *= .6
@@ -123,7 +241,9 @@ def ranked(pool, kept, an, limit, fresh_keys=()):
         score = relevance(candidate, an)
         if score:
             candidates.append((score, domain, key, candidate))
+    social_left = min(5, max(1, limit // 2)) - sum(1 for k in kept if pool[k].kind == "social")
     chosen = []
+    post_bodies = {pool[k].post_text.casefold() for k in kept if pool[k].kind == "social"}
     while candidates and len(chosen) < limit:
         def priority(entry):
             score, domain, key, candidate = entry
@@ -135,6 +255,11 @@ def ranked(pool, kept, an, limit, fresh_keys=()):
         best = max(candidates, key=priority)
         candidates.remove(best)
         _, domain, _, candidate = best
+        if candidate.kind == "social":
+            if social_left <= 0 or candidate.post_text.casefold() in post_bodies:
+                continue
+            post_bodies.add(candidate.post_text.casefold())
+            social_left -= 1
         chosen.append(candidate)
         providers[candidate.provider] += 1
         domains[domain] += 1

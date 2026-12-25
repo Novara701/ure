@@ -29,8 +29,10 @@ class Candidate:
 
     # Search summaries help rank links. They are never evidence.
     snippet: str = ""
+    post_text: str = ""  # public API post, never a search preview
     published: str = ""
     observations: list = field(default_factory=list)
+    events: list = field(default_factory=list)  # (event date, text) from a dated calendar entry
     abstract_provider: str = ""
     title_confirmed: bool = False
     focus: str = ""
@@ -203,6 +205,47 @@ class Wikipedia:
             )
         return out
 
+    def references(self, fetcher, title, terms, limit, events=()):
+        """Use a relevant article's bibliography as a second route to publisher pages."""
+        from bs4 import BeautifulSoup
+
+        data = fetcher.get_json(self.api, {"action": "parse", "page": title, "prop": "text",
+                                "disableeditsection": "1", "format": "json", "formatversion": "2"}, attempts=1)
+        raw = data.get("parse", {}).get("text", "")
+        if not raw or len(raw) > 3_000_000:
+            return []
+        soup = BeautifulSoup(raw, "html.parser")
+        rows = []
+        event_terms = [textutil.term_set(entry) - terms for entry in events]
+        for link in soup.select("cite a.external.text[href]"):
+            url = web_url(link["href"])
+            label = link.get_text(" ", strip=True).strip('"“”')
+            if not url or len(label) < 12 or textutil.host_of(url) in {"web.archive.org", "doi.org"}:
+                continue
+            words = textutil.term_set(label)
+            if event_terms:
+                # Match a specific event, never a date alone, to a publisher's headline.
+                matched = max((words & event for event in event_terms), key=len)
+                if len(matched) < 3:
+                    continue
+            else:
+                matched = words & terms
+                if not matched:
+                    continue
+            rows.append((len(matched), label, url, sorted(matched)))
+        rows.sort(key=lambda r: -r[0])
+        seen, out = set(), []
+        for _, label, url, matched in rows:
+            host = textutil.registered_domain(url)
+            if host in seen:
+                continue
+            seen.add(host)
+            out.append(Candidate("Wikipedia references", label[:350], url, publisher=textutil.host_of(url),
+                                 kind="web", topics=matched, found_by=["Wikipedia references"]))
+            if len(out) >= limit:
+                break
+        return out
+
     def full_text(self, fetcher, title):
         params = {
             "action": "query", "format": "json", "formatversion": "2", "prop": "extracts", "explaintext": "1",
@@ -260,6 +303,58 @@ class WebSearch:
             if len(results) >= limit:
                 break
         return results
+
+
+class InternetArchive(WebSearch):
+    name = "Internet Archive"
+    role = "Digitized books, historical documents and public records."
+    base = "https://archive.org/advancedsearch.php"
+    max_queries = 1
+    kind = "book"
+
+    def search(self, fetcher, query, limit):
+        words = [w for w in textutil.tokens(query) if w not in textutil.STOP][:8]
+        if not words:
+            return []
+        phrase = " AND ".join(f'"{w}"' for w in words)
+        params = {"q": f"(title:({phrase}) OR subject:({phrase})) AND mediatype:texts",
+                  "fl[]": ["title", "description", "identifier"], "rows": limit, "output": "json"}
+        data = fetcher.get_json(self.base, params, attempts=1)
+        rows = []
+        for item in data.get("response", {}).get("docs", []):
+            slug = item.get("identifier")
+            if not isinstance(slug, str) or not slug or "/" in slug:
+                continue
+            rows.append({"title": item.get("title"), "url": "https://archive.org/details/" + quote(slug, safe=""),
+                         "description": item.get("description")})
+        return self.parse(rows, limit)
+
+
+class StackExchange(WebSearch):
+    name = "Stack Overflow"
+    role = "Programming questions with accepted answers from Stack Overflow."
+    base = "https://api.stackexchange.com/2.3/search/advanced"
+    max_queries = 1
+
+    def search(self, fetcher, query, limit):
+        params = {"q": query, "site": "stackoverflow", "accepted": "true", "pagesize": limit,
+                  "sort": "relevance", "order": "desc"}
+        data = fetcher.get_json(self.base, params, ttl=3600, attempts=1)
+        return self.parse([{"title": item.get("title"), "url": item.get("link")}
+                           for item in data.get("items", []) if item.get("accepted_answer_id")], limit)
+
+
+class Tavily(WebSearch):
+    name = "Tavily"
+    role = "General web search across publishers and specialist sites."
+    base = "https://api.tavily.com/search"
+    max_queries = 2
+
+    def search(self, fetcher, query, limit):
+        data = fetcher.get_json(self.base, ttl=900, attempts=1,
+                                body={"query": query[:400], "max_results": min(limit, 20), "include_answer": False},
+                                headers={"Authorization": "Bearer " + fetcher.s.tavily_key})
+        return self.parse(data.get("results"), limit)
 
 
 class Mwmbl(WebSearch):
@@ -328,11 +423,16 @@ class NewsFeed(WebSearch):
         rows = []
         for item in items:
             try:
-                stamp = parsedate_to_datetime(item["pubDate"]).astimezone(datetime.timezone.utc)
+                raw = item["pubDate"]
+                stamp = (datetime.datetime.fromisoformat(raw) if raw[:4].isdigit()
+                         else parsedate_to_datetime(raw))
+                stamp = stamp.astimezone(datetime.timezone.utc)
+                if stamp.date() > datetime.datetime.now(datetime.timezone.utc).date():
+                    continue
             except (TypeError, ValueError, OverflowError):
                 continue
             title, desc = item["title"], textutil.clean_markup(item["description"])
-            hits = len(terms & textutil.term_set(title + " " + desc))
+            hits = len(terms & textutil.discovery_terms(title + " " + desc))
             if terms and not hits:
                 continue
             rows.append((hits, stamp, {"title": title, "url": item["link"], "description": desc,
@@ -407,14 +507,40 @@ class EuropePMC:
         return out
 
 
+def provider_groups(providers):
+    from .community import Community, DevCommunity
+    groups = {"Web and reference": [], "Research and data": [], "News and blogs": [], "Social and community": []}
+    for p in providers:
+        if isinstance(p, Community):
+            group = "Social and community"
+        elif isinstance(p, (NewsFeed, DevCommunity, GDELT)):
+            group = "News and blogs"
+        elif isinstance(p, (OpenAlex, Crossref, EuropePMC)) or p.name == "World Bank":
+            group = "Research and data"
+        else:
+            group = "Web and reference"
+        groups[group].append(p)
+    return {name: sorted(items, key=lambda p: p.name.casefold()) for name, items in groups.items() if items}
+
+
 def default_providers(settings):
+    from . import community, publishers
     from .indicators import WorldBank
+    from .year_review import OnThisDay
 
     items = [
         Mwmbl(), OpenAlex(), Crossref(), Wikipedia(), EuropePMC(), Wikisource(), WorldBank(), GDELT(),
         NewsFeed("BBC News", "World, sports and business headlines from BBC feeds.", "https://feeds.bbci.co.uk/news/world/rss.xml"),
+        OnThisDay(), InternetArchive(), StackExchange(),
+        NewsFeed("The Guardian", "World news and international affairs.", "https://www.theguardian.com/world/rss"),
+        NewsFeed("UN News", "United Nations reporting on international affairs and humanitarian issues.", "https://news.un.org/feed/subscribe/en/news/all/rss.xml"),
+        NewsFeed("France 24", "International news from France 24.", "https://www.france24.com/en/rss"),
         NewsFeed("Al Jazeera", "International headlines from Al Jazeera.", "https://www.aljazeera.com/xml/rss/all.xml"),
     ]
+    items.extend(community.providers(settings))
+    items.extend(publishers.publishers())
+    if settings.tavily_key:
+        items.append(Tavily())
     if settings.brave_key:
         items.append(Brave())
     if settings.searxng_url:

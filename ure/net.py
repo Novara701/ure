@@ -27,6 +27,12 @@ class ProviderError(Exception):
         self.status = status
 
 
+class _FeedTreeBuilder(ElementTree.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        # Reject XML declarations of document types, but allow HTML examples in CDATA.
+        raise ProviderError("unsupported feed format")
+
+
 @dataclass
 class FetchResult:
     ok: bool
@@ -65,10 +71,10 @@ class Fetcher:
         self._limited_until = {}
 
     # provider APIs
-    def get_json(self, url, params=None, ttl=86400, *, headers=None, attempts=3, interval=0):
+    def get_json(self, url, params=None, ttl=86400, *, headers=None, attempts=3, interval=0, body=None):
         # Never forward authentication headers to a redirect target.
-        key = hashlib.sha256((url + json.dumps(params or {}, sort_keys=True)).encode()).hexdigest()
-        if self.db is not None:
+        key = hashlib.sha256((url + json.dumps([params or {}, body], sort_keys=True)).encode()).hexdigest()
+        if self.db is not None and ttl > 0:
             cached = self.db.cache_get(key, ttl)
             if cached:
                 return json.loads(cached)
@@ -80,8 +86,10 @@ class Fetcher:
             # A concurrent request may have been throttled while this one waited.
             self._check_limit(host)
             try:
-                r = self.session.get(url, params=params, timeout=self.s.http_timeout, allow_redirects=False,
-                                     headers={"Accept": "application/json", **(headers or {})})
+                method = self.session.post if body is not None else self.session.get
+                r = method(url, params=params, timeout=self.s.http_timeout, allow_redirects=False,
+                           headers={"Accept": "application/json", **(headers or {})},
+                           **({"json": body} if body is not None else {}))
             except requests.RequestException as e:
                 last = ProviderError(f"{type(e).__name__}")
             else:
@@ -90,7 +98,7 @@ class Fetcher:
                         data = r.json()
                     except ValueError:
                         raise ProviderError("the response was not valid JSON", 200)
-                    if self.db is not None:
+                    if self.db is not None and ttl > 0:
                         self.db.cache_put(key, json.dumps(data))
                     return data
                 if r.status_code == 429:
@@ -112,26 +120,47 @@ class Fetcher:
             if self._limited_until.get(host, 0) > time.monotonic():
                 raise ProviderError("temporarily rate limited (HTTP 429)", 429)
 
+    def get_calendar(self, url):
+        key = "calendar:" + url
+        cached = self.db.cache_get(key, 3600) if self.db else None
+        if cached:
+            return cached
+        raw = self._guarded_get(url, MAX_HTML)
+        if not raw.ok or raw.truncated:
+            raise ProviderError(raw.reason or "calendar too large", raw.status)
+        html = raw.body.decode("utf-8", "replace")
+        if self.db:
+            self.db.cache_put(key, html)
+        return html
+
     def get_feed(self, url, ttl=300):
         """Fetch a fixed public RSS endpoint. Filter it locally, without sending the question."""
         key = "feed:" + url
         cached = self.db.cache_get(key, ttl) if self.db else None
         if cached:
             return json.loads(cached)
-        raw = self._guarded_get(url, 1024 * 1024, accept="application/rss+xml,application/xml,text/xml")
+        raw = self._guarded_get(url, 1024 * 1024, accept="application/rss+xml,application/atom+xml,application/xml,text/xml")
         if not raw.ok or raw.truncated:
             raise ProviderError(raw.reason or "feed too large", raw.status)
         xml = raw.body.decode("utf-8-sig", "replace")
-        if "<!DOCTYPE" in xml.upper():
-            raise ProviderError("unsupported feed format")
         try:
-            channel = ElementTree.fromstring(xml).find("channel")
+            root = ElementTree.fromstring(xml, parser=ElementTree.XMLParser(target=_FeedTreeBuilder()))
+            channel = root.find("channel")
         except ElementTree.ParseError as exc:
             raise ProviderError("invalid news feed") from exc
-        if channel is None:
+        if root.tag == "{http://www.w3.org/2005/Atom}feed":
+            items = []
+            for entry in root.findall("{*}entry")[:200]:
+                link = next((x.get("href") for x in entry.findall("{*}link")
+                             if x.get("rel", "alternate") == "alternate" and x.get("href")), "")
+                items.append({"title": entry.findtext("{*}title") or "", "link": link,
+                              "description": (entry.findtext("{*}summary") or entry.findtext("{*}content") or "")[:1500],
+                              "pubDate": entry.findtext("{*}published") or entry.findtext("{*}updated") or ""})
+        elif channel is not None:
+            items = [{key: item.findtext(key) or "" for key in ("title", "link", "description", "pubDate")}
+                     for item in channel.findall("item")[:200]]
+        else:
             raise ProviderError("missing feed channel")
-        items = [{key: item.findtext(key) or "" for key in ("title", "link", "description", "pubDate")}
-                 for item in channel.findall("item")[:200]]
         if self.db:
             self.db.cache_put(key, json.dumps(items))
         return items

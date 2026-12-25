@@ -39,6 +39,27 @@
   var q = document.getElementById('q');
   var qcount = document.getElementById('qcount');
   if (q && qcount) {
+    var retry = document.querySelector('[data-retry]');
+    var ready = Date.now() + (retry ? Number(retry.dataset.retry) * 1000 : 0);
+    var go = q.form.querySelector('.go');
+    function refreshLimit() {
+      var seconds = Math.ceil((ready - Date.now()) / 1000);
+      go.disabled = seconds > 0;
+      if (retry) {
+        retry.textContent = seconds > 0 ? 'You can start another search in ' + seconds + ' seconds.' : 'Ready to search again.';
+        if (seconds <= 0) clearInterval(timer);
+      }
+    }
+    if (retry) {
+      retry.setAttribute('role', 'timer');
+      var timer = setInterval(refreshLimit, 1000);
+    }
+    refreshLimit();
+    window.addEventListener('pageshow', refreshLimit);
+    q.form.addEventListener('submit', function (event) {
+      if (go.disabled) event.preventDefault();
+      else go.disabled = true;
+    });
     var max = parseInt(q.getAttribute('maxlength'), 10) || 0;
     var count = function () { qcount.textContent = q.value.length + (max ? ' / ' + max : ''); };
     var examples = document.querySelector('.examples');

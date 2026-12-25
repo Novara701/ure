@@ -105,7 +105,9 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, writeup
     answered = ", ".join(p["name"] for p in coverage if p["searches"])
     dated = [s for s in sources if s.get("published") and s["findings"]]
     freshness = ""
-    if an["needs_current"]:
+    if an.get("review_year"):
+        freshness = f"Selected events from {an['review_year']} through {an['through']}. Coverage is not exhaustive."
+    elif an["needs_current"]:
         cutoff = (now.date() - datetime.timedelta(days=7)).isoformat()
         if not any(cutoff <= s["published"] <= now.date().isoformat() for s in dated):
             freshness = "No cited passage has a confirmed publication date within the past week. Check the original dates before relying on these results."
@@ -122,6 +124,8 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, writeup
         "Independence between sources is estimated from publisher, domain and text overlap.",
     ]
 
+    if an.get("discussion"):
+        limitations.append("Public posts are individual reactions. They are excluded from agreement and disagreement checks.")
     counts = Counter(s["status"] for s in sources)
     return {
         "query": row["query"], "mode": row["mode"], "mode_label": cfg["label"],
@@ -268,7 +272,7 @@ def _safe(s):
 
 
 def render_pdf(rep):
-    if (rep.get("writeup") or {}).get("kind") == "model":
+    if (rep.get("writeup") or {}).get("kind") in {"model", "timeline", "fact"}:
         from .pdf import render_article
         return render_article(rep, _ref_line)
 

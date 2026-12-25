@@ -18,7 +18,7 @@
     <nav class="index" aria-label="Report sections">
       <button type="button" class="index-toggle" aria-controls="sections" aria-expanded="false" hidden>{{ icon('list') }}Report sections {{ icon('down') }}</button>
       <div id="sections">
-        <a href="#summary">{{ 'Answer' if rep.writeup and rep.writeup.kind in ('model', 'data') else 'Summary' }}</a>
+        <a href="#summary">{{ 'Answer' if rep.writeup and rep.writeup.kind in ('model', 'data', 'fact', 'timeline') else 'Summary' }}</a>
         {% if rep.writeup %}
         {% for part in rep.writeup.sections %}
         <a href="#analysis-{{ loop.index }}">{{ part.heading }}</a>
@@ -38,7 +38,7 @@
         {% if rep.writeup %}
         {% set article = rep.writeup %}
         <div class="writeup">
-          <h2 class="answer-label">{{ 'Short answer' if article.kind in ('model', 'data') else 'Evidence brief' }}</h2>
+          <h2 class="answer-label">{{ 'Timeline' if article.kind == 'timeline' else 'Short answer' if article.kind in ('model', 'data', 'fact') else 'Evidence brief' }}</h2>
           <p class="lead-answer">{{ article.answer|cites }}</p>
           {% if rep.scope.freshness %}<p class="date-note">{{ rep.scope.freshness }}</p>{% endif %}
           {% for part in article.sections %}
@@ -74,8 +74,8 @@
         {% for f in rep.key_findings %}{{ finding(f, src, run) }}{% endfor %}
         {% endif %}
         {% if rep.scope.needs_current %}
-        {% for s in rep.sources if s.type == 'News article' %}
-          {% if loop.first %}<h3>News links</h3><p class="note">These headlines help you find the originals. Check each label to see what was read.</p>{% endif %}
+        {% for s in rep.sources if s.type in ('News article', 'Blog article') %}
+          {% if loop.first %}<h3>News and blog links</h3><p class="note">These headlines help you find the originals. Check each label to see what was read.</p>{% endif %}
           <div class="news-link">
             <div><a href="{{ s.url }}" target="_blank" rel="noopener noreferrer">{{ s.title }}</a>
             <p class="smeta">{{ s.publisher }}{% if s.published %} · {{ s.published }}{% endif %}</p></div>

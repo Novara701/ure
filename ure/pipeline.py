@@ -6,7 +6,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from . import analyze, comparison, report as report_mod, search, textutil, understand, verify, writing
+from . import analyze, comparison, report as report_mod, search, textutil, understand, verify, writing, year_review
 from .net import ProviderError
 from .providers import Wikipedia, Wikisource, crossref_lookup
 
@@ -51,9 +51,11 @@ def _merge(pool, cand, direction_id):
     if cand.focus and not cur.focus:
         cur.focus, cur.focus_direction = cand.focus, cand.focus_direction
     # Prefer primary API text over a search listing of the same URL.
-    if cand.kind in ("primary", "encyclopedia", "news") and cur.kind == "web":
+    if cand.kind in ("primary", "encyclopedia", "news", "blog", "social") and cur.kind == "web":
         cur.provider, cur.title, cur.kind = cand.provider, cand.title, cand.kind
         cur.text_origin = cand.text_origin
+        if cand.kind == "social":
+            cur.post_text, cur.published, cur.year = cand.post_text, cand.published, cand.year
         cur.publisher = cand.publisher or cur.publisher
     if not cur.abstract and cand.abstract:
         cur.abstract_provider = cand.abstract_provider
@@ -77,7 +79,7 @@ def extract_findings(text, qterms, dterms, source_dirs, limit):
     scored = []
     for para in text.split("\n"):
         for s in textutil.split_sentences(para):
-            if not (50 <= len(s) <= 420) or not (s[0].isupper() or s[0].isdigit()):
+            if not (24 <= len(s) <= 420) or not (s[0].isupper() or s[0].isdigit()):
                 continue
             if "http" in s or textutil.readable_ratio(s) < 0.75:
                 continue
@@ -92,6 +94,18 @@ def extract_findings(text, qterms, dterms, source_dirs, limit):
                     best_dir, best_hits = did, hits
             score = (q / len(qterms)) * 2 + 0.5 * min(max(best_hits, 0), 2) + (0.2 if 80 <= len(s) <= 280 else 0)
             scored.append((score, s, best_dir, ts))
+    if not scored and len(qterms) >= 3:
+        # A subject and its explanation can occur in adjacent sentences. Require both to match.
+        for para in text.splitlines():
+            sentences = textutil.split_sentences(para)
+            for a, b in zip(sentences, sentences[1:]):
+                pair = a + " " + b
+                if not 50 <= len(pair) <= 420 or "http" in pair or textutil.readable_ratio(pair) < .75:
+                    continue
+                left, right = qterms & textutil.term_set(a), qterms & textutil.term_set(b)
+                hits = len(left | right)
+                if left and right and hits >= max(2, len(qterms) * .6):
+                    scored.append((hits / len(qterms), pair, source_dirs[0], textutil.term_set(pair)))
     scored.sort(key=lambda x: -x[0])
     chosen, seen = [], []
     for score, s, did, ts in scored:
@@ -150,6 +164,8 @@ def _run(ctx, run_id, ev):
     providers = search.select_providers(ctx.providers, an)
     if not providers:
         msg = "No search providers are enabled for this question. Check the server settings."
+        if an.get("platform"):
+            msg = "This platform is unavailable on this server. See the enabled search providers or ask about public reactions across platforms."
         db.set_status(run_id, "error", error=msg)
         ev.emit("failed", message=msg)
         return
@@ -185,24 +201,34 @@ def _run(ctx, run_id, ev):
         ev.stage("searching", f"Searching {', '.join(names)}")
         used_queries.update(q.lower() for _, _, q in tasks)
 
+        if an.get("review_year"):
+            db.set_plan(run_id, directions)
+
         def lookup(provider, query):
             if time.monotonic() >= deadline:
                 raise ProviderError("time budget reached")
-            return provider.search(ctx.fetcher, query, cfg["per_query"])
+            if an.get("review_year") and isinstance(provider, Wikipedia):
+                return year_review.wikipedia(ctx.fetcher, query, datetime.date.fromisoformat(an["through"]),
+                                             12 if query.isdigit() else 6)
+            results = provider.search(ctx.fetcher, query, cfg["per_query"])
+            if not an.get("discussion"):
+                results = [c for c in results if c.kind != "social"]
+            return results
 
-        def collect(futs, by_name=False):
+        def collect(futs, by_name=False, origin=None):
             # Requests run concurrently. Merge in plan order so latency cannot change citation IDs.
             for fut, (p, d, q) in futs.items():
+                provider_name = origin or p.name
                 try:
                     cands = fut.result()
                 except Exception as e:
                     reason = str(e) if isinstance(e, ProviderError) else type(e).__name__
-                    stats["search_failures"][p.name] = stats["search_failures"].get(p.name, 0) + 1
-                    ev.log(f"{p.name} did not answer for \"{q}\" ({reason}). Continuing with the other providers.")
+                    stats["search_failures"][provider_name] = stats["search_failures"].get(provider_name, 0) + 1
+                    ev.log(f"{provider_name} did not answer for \"{q}\" ({reason}). Continuing with the other providers.")
                     continue
-                stats["searches"][p.name] = stats["searches"].get(p.name, 0) + 1
+                stats["searches"][provider_name] = stats["searches"].get(provider_name, 0) + 1
                 stats["results"] += len(cands)
-                stats["by_provider"][p.name] = stats["by_provider"].get(p.name, 0) + len(cands)
+                stats["by_provider"][provider_name] = stats["by_provider"].get(provider_name, 0) + len(cands)
                 returned = len(cands)
                 if by_name:
                     name = q.strip('"')
@@ -212,7 +238,7 @@ def _run(ctx, run_id, ev):
                 for c in cands:
                     if _merge(pool, c, d["id"]):
                         fresh_keys.add(c.key())
-                ev.log(f"{p.name} returned {returned} result{'' if returned == 1 else 's'} for \"{q}\".")
+                ev.log(f"{provider_name} returned {returned} result{'' if returned == 1 else 's'} for \"{q}\".")
 
         with ThreadPoolExecutor(max_workers=max(1, min(s.workers, len(tasks)))) as ex:
             def submit(batch):
@@ -232,6 +258,23 @@ def _run(ctx, run_id, ev):
                     ev.emit("plan", directions=directions)
                     used_queries.update(q.lower() for _, _, q in extra)
                     collect(submit(extra), by_name=True)
+            if (rnd == 1 and row["mode"] != "quick"
+                    and not an.get("ranking") and not an["needs_current"] and qterms
+                    and "Wikipedia" in readers):
+                first = next((f for f, (p, _, _) in pending.items() if isinstance(p, Wikipedia)), None)
+                if first:
+                    task = pending.pop(first)
+                    collect({first: task})
+                    articles = [c for c in pool.values() if c.provider == "Wikipedia" and search.relevance(c, an) >= .65]
+                    if articles and time.monotonic() < deadline:
+                        article = max(articles, key=lambda c: search.relevance(c, an))
+                        ev.log(f"Checking publisher links cited by {article.title}.")
+                        events = []
+                        if an.get("review_year"):
+                            events = article.abstract.splitlines() + [entry for _, entry in article.events]
+                        refs = ex.submit(readers["Wikipedia"].references, ctx.fetcher, article.title, qterms, 8, events)
+                        collect({refs: (task[0], task[1], "References in " + article.title)},
+                                origin="Wikipedia references")
             collect(pending)
         stats["unique"] = len(pool)
 
@@ -245,7 +288,7 @@ def _run(ctx, run_id, ev):
         remaining = cfg["fetch"] - len(kept)
         # Keep some capacity for a deeper search. Earlier candidates remain eligible.
         next_dirs = []
-        if rounds_left and remaining >= 3:
+        if rounds_left and remaining >= 3 and not an.get("review_year"):
             relevant = [c for c in pool.values() if search.relevance(c, an)]
             next_id = max(int(d["id"][1:]) for d in all_dirs) + 1
             next_dirs = understand.expansion(an, relevant, used_queries, min(3, cfg["directions"]), next_id)
@@ -301,7 +344,10 @@ def _run(ctx, run_id, ev):
         f["fid"] = f"F{i}"
     by_fid = {f["fid"]: f for f in findings}
     meta = {w.sid: {"status": w.data["status"], "year": w.cand.year, "origin": w.data["origin"], "shingles": w.shingles} for w in works}
-    conflicts = analyze.disagreements(findings)
+    # A reaction is evidence of what was said, never independent corroboration.
+    posts = {w.sid for w in works if w.cand.kind == "social"}
+    factual = [f for f in findings if f["sid"] not in posts]
+    conflicts = analyze.disagreements(factual)
     conflicted = set()
     for c in conflicts:
         conflicted.update((c["a"], c["b"]))
@@ -319,10 +365,10 @@ def _run(ctx, run_id, ev):
         ev.log(f"The comparison flagged {len(conflicts)} possible disagreement{'s' if len(conflicts) != 1 else ''} between sources.")
     else:
         ev.log("The comparison flagged no disagreements. That does not prove there are none.")
-    clusters = analyze.cluster(findings)
+    clusters = analyze.cluster(factual)
     strength = analyze.strengths(clusters, meta, conflicted)
     for f in findings:
-        f.update(strength.get(f["fid"], {"strength": "limited", "independent": 1, "sources": [f["sid"]]}))
+        f.update(strength.get(f["fid"], {"strength": "limited", "independent": 0 if f["sid"] in posts else 1, "sources": [f["sid"]]}))
 
     sources = [w.data for w in works]
     stats["selected_by_provider"] = dict(Counter(name for s in sources for name in s["found_by"]))
@@ -358,7 +404,16 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
     provider_text = c.abstract or ""
     fetcher = ctx.fetcher
     try:
-        if c.observations:
+        if c.kind == "social":
+            text = c.post_text
+            retrieval = f"Public post from {c.provider}"
+        elif c.events or c.text_origin == "year":
+            text = "\n".join(f"{day:%d %B %Y} — {entry}" for day, entry in c.events)
+            if c.abstract:
+                text = (c.abstract + "\n" + text).strip()
+            original_ok = True
+            retrieval = f"Dated entries from {c.provider}"
+        elif c.observations:
             original_ok = True
             retrieval = "World Bank annual indicator data"
         elif c.provider == "Wikipedia":
@@ -427,13 +482,43 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
                 stats["doi_checks"][doi_check] = stats["doi_checks"].get(doi_check, 0) + 1
         limit = 3 if original_ok else 2
         passage_terms = qterms
-        if c.kind == "news" and (not qterms or qterms <= textutil.term_set(" ".join(c.topics))):
-            # For a general headline request, match the fetched article to its own headline.
-            passage_terms = textutil.term_set(c.title)
-        if an.get("ranking") and c.focus:
+        if c.kind in {"news", "blog"}:
+            # A specialist outlet supplies context, while the original must still
+            # match the remaining subject and supply the quoted passage.
+            remaining = qterms - textutil.term_set(" ".join(c.topics))
+            if not remaining or (an["headlines"] and remaining <= textutil.discovery_terms(text[:5000])):
+                passage_terms = textutil.term_set(c.title)
+        if c.kind == "social":
+            found = [{"text": text, "score": 1.0, "direction": sorted(c.directions)[0]}]
+        elif c.events or c.text_origin == "year":
+            found = [{"text": line, "score": 3.0, "direction": sorted(c.directions)[0]}
+                     for line in text.splitlines()]
+        elif an.get("review_year"):
+            # Only use original articles, never the calendar's link text as evidence.
+            anchor = set(c.topics) if c.provider == "Wikipedia references" else textutil.term_set(c.title) - qterms
+            found = extract_findings(text, anchor, dterms, sorted(c.directions), limit) if text else []
+            if c.provider not in {"On This Day", "Wikipedia references"}:
+                found = [f for f in found if str(an["review_year"]) in f["text"]]
+        elif an.get("ranking") and c.focus:
             found = comparison.passages(text, c.focus, an["ranking"], c.focus_direction, 5 if original_ok else 2)
         else:
             found = extract_findings(text, passage_terms, dterms, sorted(c.directions) or ["d1"], limit) if text else []
+            if not found and text and c.kind in {"news", "blog"} and an["headlines"] and passage_terms != qterms:
+                # Headlines can be figurative. Prefer opening passages that
+                # mention the actual subject in a topic-matched article.
+                anchors = (passage_terms | qterms) & textutil.term_set(text[:3000])
+                for sentence in textutil.split_sentences(text[:3000]):
+                    words = textutil.term_set(sentence)
+                    if (50 <= len(sentence) <= 360 and sentence in text and "http" not in sentence
+                            and words & anchors and textutil.discovery_terms(sentence) & qterms):
+                        found.append({"text": sentence, "score": 1.0, "direction": sorted(c.directions)[0]})
+                        if len(found) == limit:
+                            break
+            if an["intent"] == "define" and c.provider == "Wikipedia" and provider_text:
+                # Short, directly matching introductions can otherwise be displaced by longer tangents.
+                lead = extract_findings(provider_text, passage_terms, dterms, sorted(c.directions), limit)
+                if lead and qterms <= textutil.term_set(lead[0]["text"]):
+                    found = ([lead[0]] + [f for f in found if f["text"] != lead[0]["text"]])[:limit]
             if not found and text and an.get("compare"):
                 side = comparison.subject_terms(c.title, an["compare"])
                 if side:
@@ -445,6 +530,8 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
             original_ok, bool(provider_text), doi_check, bool(found), c.abstract_provider or c.provider,
             reason, encyclopedia=(c.provider == "Wikipedia"),
         )
+        if c.kind == "social":
+            status, why = "partial", f"{c.provider} returned this public post. Its claims have not been independently verified."
         if c.observations:
             status, why = "verified", "These annual values were returned directly by the World Bank indicator API."
     except Exception:
@@ -460,7 +547,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
         "published": c.published, "observations": c.observations,
         "found_by": c.found_by, "type": verify.classify(c), "origin": verify.origin_key(c), "status": status,
         "reason": why, "retrieval": retrieval, "doi_check": doi_check, "retrieved_at": now, "directions": sorted(c.directions),
-        "findings": [], "context": writing.surrounding_text(text, found) if ctx.llm.enabled else [],
+        "findings": [], "context": writing.surrounding_text(text, found) if ctx.llm.enabled and c.kind != "social" and not an.get("review_year") else [],
     }
     ctx.db.save_source(ev.run_id, w.sid, _public(w.data))
     ev.emit("update", sid=w.sid, status=status, reason=why)

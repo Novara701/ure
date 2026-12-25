@@ -3,8 +3,10 @@ import datetime
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -16,6 +18,7 @@ from . import report as report_mod
 from . import verify
 from .config import Settings
 from .context import Context
+from .providers import provider_groups
 
 COOKIE = "ure_uid"
 NO_COOKIE_ENDPOINTS = {"static", "favicon", "fonts_css", "healthz", "robots"}
@@ -56,6 +59,7 @@ def create_app(settings=None, ctx=None, *, archive=None):
     has_font = any((font_dir / name).exists() for name, _, _ in LITERATA_FACES)
     _hash_cache = {}
     hits = defaultdict(deque)
+    rate_lock = threading.Lock()
 
     def asset(name):
         if name not in _hash_cache:
@@ -76,15 +80,24 @@ def create_app(settings=None, ctx=None, *, archive=None):
     def csrf_for(uid):
         return hmac.new(settings.secret.encode(), uid.encode(), hashlib.sha256).hexdigest()[:40]
 
-    def rate_ok(key, limit):
-        now = time.time()
-        q = hits[key]
-        while q and q[0] < now - settings.rate_window:
-            q.popleft()
-        if len(q) >= limit:
-            return False
-        q.append(now)
-        return True
+    def retry_after(uid, ip):
+        if not settings.rate_runs:
+            return 0
+        with rate_lock:
+            now = time.monotonic()
+            cutoff = now - settings.rate_window
+            queues = [(hits["ip:" + ip], settings.rate_runs * 3),
+                      (hits["u:" + uid], settings.rate_runs)]
+            wait = 0
+            for queue, limit in queues:
+                while queue and queue[0] <= cutoff:
+                    queue.popleft()
+                if len(queue) >= limit:
+                    wait = max(wait, math.ceil(queue[0] - cutoff))
+            if not wait:
+                for queue, _ in queues:
+                    queue.append(now)
+            return wait
 
     def read_run(run_id):
         return archive.read(g.uid, run_id) if archive else ctx.db.get_run(run_id)
@@ -124,6 +137,7 @@ def create_app(settings=None, ctx=None, *, archive=None):
     @app.context_processor
     def inject():
         return {
+            "provider_groups": provider_groups,
             "csrf": csrf_for(g.uid), "settings": settings, "modes": settings.modes, "LABELS": verify.LABELS,
             "DEFINITIONS": verify.DEFINITIONS, "STATUSES": verify.STATUSES, "STRENGTH": verify.STRENGTH_LABELS,
             "asset": asset, "has_font": has_font, "font_url": font_url, "providers": ctx.providers, "llm_enabled": ctx.llm.enabled,
@@ -181,10 +195,14 @@ def create_app(settings=None, ctx=None, *, archive=None):
             valid = {d["id"] for d in (parent.get("plan") or [])}
             exclude = [x for x in request.form.getlist("exclude") if x in valid]
         ip = request.remote_addr or "unknown"
-        if not (rate_ok("u:" + g.uid, settings.rate_runs) and rate_ok("ip:" + ip, settings.rate_runs * 3)):
-            resp = make_response(render_template("error.html", code=429, title="Too many requests",
-                                                 message="This browser has started several pieces of research in a short time. Wait a few minutes and try again."), 429)
-            resp.headers["Retry-After"] = str(settings.rate_window)
+        wait = retry_after(g.uid, ip)
+        if wait:
+            resp = make_response(render_template(
+                "home.html", recent=library.list_runs(g.uid, 5), selected=mode, query=query,
+                retry_after=wait, parent_id=parent_id, exclude=exclude,
+                error=f"Research limit reached. Try again in {wait} seconds. Your question is still here."
+            ), 429)
+            resp.headers["Retry-After"] = str(wait)
             return resp
         run_id = ctx.db.create_run(g.uid, query, mode, parent_id, exclude)
         if archive:

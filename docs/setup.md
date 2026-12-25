@@ -24,11 +24,24 @@ U-R-E selects providers by subject. The defaults include OpenAlex, Crossref and 
 | Setting | Purpose |
 | --- | --- |
 | `URE_BRAVE_API_KEY` | Add Brave Search. |
+| `URE_TAVILY_API_KEY` | Add Tavily web search. Each question can use up to two searches. |
 | `URE_SEARXNG_URL` | Add a trusted SearXNG instance with JSON enabled. Use the base URL without `/search`. |
 | `URE_OPENALEX_API_KEY` | Supply an OpenAlex key. |
+| `URE_REDDIT_ACCESS_TOKEN` | Enable Reddit with an authorized OAuth access token for public search. Replace it when it expires. |
+| `URE_X_BEARER_TOKEN` | Enable recent public post searches with an X API bearer token. Your account needs search access and usage may incur charges. |
 | `URE_DISABLE_PROVIDERS` | Disable providers by name, separated by commas. |
 
+Topic-specific sources include TechCrunch, The Verge, DEV Community, TechCabal, Nairametrics, Punch, Premium Times, BellaNaija, ESPN, Religion News Service and Science News. RSS and Atom feeds cover recent entries. TechCrunch also supports archive searches. Headlines and previews only help find original articles.
+
+Mastodon (public hashtags visible on mastodon.social), Lemmy (lemmy.world) and Hacker News (Algolia) can surface shared links. Ask “What are people saying about Python on Hacker News?” to get attributed reactions. A named platform limits the discussion search to that service. Social searches bypass the shared response cache. Selected posts can be saved in a report and sent to the configured writer. They never count toward independent corroboration.
+
 Run `python tools/live_check.py` to send sample searches to the enabled providers. This script reads settings from your shell, so export any optional provider settings first. See the [research method](https://u-r-e.vercel.app/method) for source labels and coverage limits.
+
+The Internet Archive and Stack Overflow provide topic-specific results. Year reviews use Wikipedia timelines and On This Day. News searches include BBC News, Al Jazeera, The Guardian, France 24 and UN News. U-R-E can also follow links from Wikipedia references to their original publishers.
+
+## Research limits
+
+Running `python run.py` directly on localhost has no browser quota by default. Concurrent work is still bounded by `URE_MAX_CONCURRENT_RUNS`. Hosted servers default to 12 starts per browser and 36 per network address in five minutes per instance. Set `URE_RATE_RUNS` and `URE_RATE_WINDOW_SECONDS` to adjust the browser limit and window. The address limit is three times the browser limit. Set `URE_RATE_RUNS=0` only for private use. If you proxy a local process, enable `URE_TRUST_PROXY=1` only behind a trusted proxy or set an explicit nonzero limit.
 
 ## Deploy on Vercel
 

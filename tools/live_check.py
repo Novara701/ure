@@ -8,10 +8,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ure.config import Settings  # noqa: E402
 from ure.net import Fetcher  # noqa: E402
-from ure.providers import Wikipedia, crossref_lookup, default_providers  # noqa: E402
+from ure.providers import NewsFeed, Wikipedia, crossref_lookup, default_providers  # noqa: E402
 from ure import textutil  # noqa: E402
 
 SAMPLES = {
+    "Mastodon": "python", "Hacker News": "python", "Lemmy": "linux", "DEV Community": "python",
+    "Reddit": "football", "X": "football", "TechCrunch": "apple",
+    "On This Day": "2020/january", "Internet Archive": "church history", "Stack Overflow": "python sort list",
+    "UN News": "latest news", "France 24": "latest news", "The Guardian": "latest news",
     "Mwmbl": "church leadership", "Wikisource": "bible faith", "Europe PMC": "sleep memory",
     "World Bank": "Nigeria inflation", "BBC News": "news", "Al Jazeera": "news", "GDELT": "football",
 }
@@ -38,11 +42,12 @@ if not s.contact_email and enabled & {"OpenAlex", "Crossref"}:
 
 def provider(p):
     def run():
-        got = p.search(f, SAMPLES.get(p.name, "sleep deprivation memory"), 5)
+        sample = "latest news" if isinstance(p, NewsFeed) else "sleep deprivation memory"
+        got = p.search(f, SAMPLES.get(p.name, sample), 5)
         if not got:
             return False, "no results parsed"
         c = got[0]
-        has_text = sum(1 for x in got if x.abstract)
+        has_text = sum(1 for x in got if x.abstract or x.post_text)
         return True, f"{len(got)} results, {has_text} with text, first: {c.title[:70]!r}"
     return run
 

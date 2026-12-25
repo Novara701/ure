@@ -169,6 +169,7 @@ select { width: auto; min-height: 36px; padding: 6px 10px; }
   background: linear-gradient(105deg, #DDD7FF, #A28AFB 85%); background-clip: text; -webkit-text-fill-color: transparent; padding-right: .07em; }
 [data-theme="light"] .hero h1 em { background: none; -webkit-text-fill-color: var(--accent); }
 .hero .lede { font-size: clamp(16px, 1.26vw, 18px); line-height: 1.65; letter-spacing: -.015em; margin: 22px auto 0; }
+.go:disabled { cursor: wait; opacity: .65; }
 .hero .notice { margin-inline: auto; }
 .ask { position: relative; z-index: 1; max-width: 828px; margin: 40px auto 0; padding: 22px 20px 18px;
   background: linear-gradient(var(--panel),var(--panel)) padding-box,
@@ -525,6 +526,11 @@ dialog[open]::backdrop { animation: fade-in var(--t-enter) var(--ease); }
 }
 
 /* Provider and evidence details */
+.provider-group { border-bottom: 1px solid var(--rule); }
+.provider-group summary { padding: 14px 0; cursor: pointer; font-size: 15px; font-weight: 600; }
+.provider-group summary::marker, .provider-group[open] summary, .provider-group summary:hover { color: var(--accent); }
+.provider-group summary span { float: right; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.provider-group .plain { margin: 0 0 8px 18px; }
 .providers > div { flex-wrap: wrap; gap: 18px clamp(22px, 3.5vw, 55px); }
 .more-providers { font-size: 14px; color: var(--accent); text-underline-offset: 4px; }
 .coverage { overflow-x: auto; margin-top: 24px; }

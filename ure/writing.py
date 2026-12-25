@@ -1,4 +1,5 @@
 """Select report evidence and give readers a useful result even without a hosted writer."""
+import datetime
 import re
 from collections import defaultdict
 
@@ -109,7 +110,105 @@ def _series(source):
     return lead, detail
 
 
+def _timeline(an, findings, reason):
+    """Build a dated reading edition if no usable narrative is available."""
+    entries = defaultdict(list)
+    for f in findings:
+        date, sep, body = f["text"].partition(" — ")
+        if not sep or f.get("strength") == "disputed" or re.search(r"\[S\d+\]", body):
+            continue
+        try:
+            day = datetime.datetime.strptime(date, "%d %B %Y").date()
+        except ValueError:
+            continue
+        if day.year != an["review_year"] or day.isoformat() > an["through"]:
+            continue
+        # Keep the archive's own wording and cite it explicitly.
+        entries[day.month].append((day, body, f["sid"]))
+    if not entries:
+        return None
+    months = sorted(entries)
+    picks = []
+    for month in months:
+        seen = set()
+        for item in sorted(entries[month]):
+            if item[0] in seen:
+                continue
+            picks.append(item)
+            seen.add(item[0])
+            if len(seen) == 2:
+                break
+
+    def excerpt(item):
+        day, body, sid = item
+        return f'{day.day} {day:%B} {day.year} — “{body}” [{sid}].'
+
+    sections = []
+    for quarter in range(4):
+        rows = [excerpt(p) for p in picks[1:] if (p[0].month - 1) // 3 == quarter]
+        if rows:
+            sections.append({"heading": ("January to March", "April to June", "July to September",
+                                          "October to December")[quarter], "paragraphs": rows})
+    return {"answer": excerpt(picks[0]), "kind": "timeline", "sections": sections, "model": None,
+            "note": reason + " This timeline quotes selected dated entries from the retrieved records."}
+
+
+def _direct_fact(an, sources, findings):
+    """Prefer an explicit definition or relation to a generic count of sources."""
+    if an["intent"] != "define" or an.get("ranking") or an.get("needs_current"):
+        return ""
+    terms = set(an["terms"])
+    if not terms:
+        return ""
+    by_id = {s["sid"]: s for s in sources}
+    for f in findings:
+        source = by_id[f["sid"]]
+        if source["status"] != "verified" or f.get("strength") == "disputed":
+            continue
+        text = re.sub(r"\s*\(\s*\)", "", f["text"])
+        if len(text) > 360 or not terms <= textutil.term_set(text) or re.search(r"\[S\d+\]", text):
+            continue
+        # Do not infer facts from a title. The relation must occur in the evidence itself.
+        match = re.match(r"^(.{1,80}?) (is|are|was|were) (.{3,})", text)
+        if not match:
+            continue
+        name, _, predicate = match.groups()
+        if terms == textutil.term_set(name) or (predicate.lower().startswith("the ") and
+                terms <= textutil.term_set(predicate.split(",")[0]) and name == source["title"]):
+            return f'“{text}” [{f["sid"]}].'
+    return ""
+
+
+POST_NOTE = "These public posts reflect individual views. They cannot establish a consensus or verify factual claims."
+
+
+def _reactions(an, sources, findings):
+    posts = {s["sid"]: s["publisher"] for s in sources if s["type"] == "Public post"}
+    replies = []
+    for f in findings:
+        sid = f["sid"]
+        if sid not in posts:
+            continue
+        sentences = textutil.split_sentences(f["text"]) or [f["text"]]
+        terms = set(an["terms"])
+        excerpt = max(sentences, key=lambda s: len(terms & textutil.term_set(s)))
+        if len(excerpt.split()) > 24:
+            excerpt = " ".join(excerpt.split()[:24]) + "…"
+        replies.append(f'One {posts[sid]} post reads “{excerpt}” [{sid}].')
+    if not replies:
+        platform = an.get("platform", "")
+        names = {"x": "X", "twitter": "X", "hacker news": "Hacker News"}
+        where = " on " + names.get(platform, platform.title()) if platform else ""
+        return {"answer": f"No matching public posts were available{where}.", "kind": "insufficient",
+                "note": "This does not mean nobody discussed the topic. Check the sources and provider coverage below.",
+                "sections": [], "model": None}
+    sections = [{"heading": "Other reactions", "paragraphs": replies[1:]}] if len(replies) > 1 else []
+    return {"answer": replies[0], "kind": "brief", "note": POST_NOTE, "sections": sections, "model": None}
+
+
 def _fallback(an, sources, findings, reason):
+    if an.get("discussion"):
+        return _reactions(an, sources, findings)
     data = [s for s in sources if s.get("observations")]
     article = {"answer": "", "sections": [], "model": None, "kind": "brief", "note": reason}
     if data:
@@ -129,6 +228,15 @@ def _fallback(an, sources, findings, reason):
             article["note"] += " The figures alone cannot establish what caused the change."
         return article
 
+    if an.get("review_year"):
+        explanation = "A full narrative could not be supported." if reason == "insufficient" else reason
+        timeline = _timeline(an, findings, explanation)
+        if timeline:
+            return timeline
+    fact = _direct_fact(an, sources, findings)
+    if fact:
+        article.update(kind="fact", answer=fact, note="Direct quotation from the cited source.")
+        return article
     if not findings or reason == "insufficient":
         article.update(kind="insufficient", answer="The available evidence does not establish an answer to this question.",
                        note="Try narrowing the question, specifying a time period or searching another direction.")
@@ -153,6 +261,8 @@ def _fallback(an, sources, findings, reason):
 
 
 def compose(writer, an, mode, sources, findings, log, previous=None):
+    if an.get("discussion") and not any(s["type"] == "Public post" for s in sources):
+        return _reactions(an, sources, findings)
     if writer.enabled:
         reason = "A cited write-up could not be produced. The source passages remain available."
         records = records_for(sources, findings, mode)
@@ -176,6 +286,10 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
                 if result and result.get("insufficient"):
                     return _fallback(an, sources, findings, "insufficient")
                 if result:
+                    if an.get("discussion"):
+                        if not any(r["type"] == "Public post" and f'[{r["id"]}]' in result["answer"] for r in records):
+                            return _reactions(an, sources, findings)
+                        return dict(result, kind="model", model=writer.label, note=POST_NOTE)
                     return dict(result, kind="model", model=writer.label,
                                 note="Open a citation to check how the source supports the interpretation.")
                 log("The writer returned no usable cited answer. Showing the available evidence.")

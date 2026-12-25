@@ -78,6 +78,18 @@ def term_set(text):
     return set(content_terms(text))
 
 
+def discovery_terms(text):
+    """Match common variants in news indexes without rewriting quoted material."""
+    terms = term_set(text)
+    for group in ({"nigeria", "nigerian"}, {"africa", "african"}, {"tech", "technology"},
+                  {"economy", "economic"}, {"soccer", "football"}):
+        if group & terms:
+            terms.update(group)
+    if terms & {"fintech", "cybersecurity", "startup", "software", "smartphone", "semiconductor"}:
+        terms.update(("tech", "technology"))
+    return terms
+
+
 def split_sentences(text):
     text = re.sub(r"\s+", " ", text or "").strip()
     out, start = [], 0
@@ -176,12 +188,19 @@ def html_to_paragraphs(raw, metadata=None):
     for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "svg", "iframe", "button"]):
         tag.decompose()
     root = soup.find("article") or soup.find("main") or soup.body or soup
+    # A WordPress post can be wrapped in a list item with the navigation,
+    # byline, summary and share buttons. Keep the article paragraphs alone.
+    bodies = soup.select('.wp-block-post-content, [itemprop="articleBody"], .entry-content')
+    if len(bodies) == 1 and len(bodies[0].find_all("p", limit=2)) == 2:
+        root = bodies[0]
     # Some publishers add a screen-reader announcement to external links.
     for label in root.select("a span"):
         if label.get_text(strip=True).lower() in {", external", ", external link"}:
             label.decompose()
     seen, paras = set(), []
     for el in root.find_all(["p", "li", "blockquote"]):
+        if el.name != "p" and el.find("p"):
+            continue
         if el.name == "li" and el.find("a") and len(el.find("a").get_text(strip=True)) > len(el.get_text(strip=True)) * .55:
             continue
         txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True))

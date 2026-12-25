@@ -22,8 +22,8 @@
 
   <h2>Where your question goes</h2>
   <ul class="plainlist">
-    <li><strong>Search providers.</strong> Search terms or identifiers derived from your question may go to the enabled providers for that topic. These include {{ providers|map(attribute='name')|join(', ') or 'no active providers' }}. Publisher news feeds are downloaded and searched locally. A configured SearXNG service can forward terms to its own search engines. Providers see the server's address and have their own privacy policies.</li>
-    <li><strong>Publishers and websites.</strong> To read a source, the server requests its web address. Those sites see the server's address. They do not receive your question.</li>
+    <li><strong>Search providers.</strong> Search terms or identifiers derived from your question may go to the enabled providers for that topic. These include {{ providers|map(attribute='name')|join(', ') or 'no active providers' }}. RSS and Atom feeds are filtered locally. Blog archive and community searches can send keywords or hashtags to their providers. Raw social search responses bypass the shared cache. Selected post excerpts and links are saved with the report. A configured SearXNG service can forward terms to its own search engines. Providers see the server's address and have their own privacy policies.</li>
+    <li><strong>Publishers and websites.</strong> To read a source, the server requests its web address. Those sites see the server's address. Reading a linked page does not send your question to it.</li>
     <li><strong>Language model.</strong> {% if llm_enabled %}To write the answer and analysis, this server can send your question, retrieved passages and surrounding text, source details and annual data to a language model service ({{ llm_label }}). That service has its own privacy policy.{% else %}This server does not use a language model, so nothing is sent to one.{% endif %}</li>
   </ul>
 
@@ -39,7 +39,7 @@
   </ul>
 
   <h2>Security</h2>
-  <p>The site sends security headers, limits how many pieces of research one browser can start, and refuses to fetch private network addresses. No system is perfectly secure, so avoid putting secrets or personal details about other people in a question.</p>
+  <p>The site sends security headers and refuses to fetch private network addresses. {% if settings.rate_runs %}The server also limits how many searches one browser can start. {% endif %} No system is perfectly secure, so avoid putting secrets or personal details about other people in a question.</p>
 
   <h2>Children</h2>
   <p>U-R-E is not directed at children under 13.</p>

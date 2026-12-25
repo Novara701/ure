@@ -4,7 +4,7 @@ import datetime
 import re
 from collections import Counter
 
-from . import comparison, textutil
+from . import comparison, textutil, year_review
 
 LEAD_INS = [
     (r"^(?:please\s+)?(?:tell|give|write|narrate)(?: me)? (?:the |a )?(?:story|narrative|history) (?:of|behind|about)\s+", "story"),
@@ -30,7 +30,7 @@ LEXICON = {
     "science": "physics chemistry biology experiment energy molecule cell species quantum gene climate evolution particle theory laboratory".split(),
     "history": "war empire ancient medieval revolution colonial century dynasty battle independence historical history treaty kingdom".split(),
     "sports": "football soccer golf club league cup match player coach championship tournament basketball cricket tennis olympic olympics team season goal sport score fixture standings nba nfl epl uefa fifa afcon arsenal chelsea liverpool rugby baseball formula".split(),
-    "technology": "software algorithm network internet computer programming blockchain security encryption database hardware machine learning protocol".split(),
+    "technology": "technology tech ai artificial intelligence chatbot openai chatgpt programming python javascript smartphones startup software algorithm network internet computer programming blockchain security encryption database hardware machine learning protocol".split(),
     "economics": "business economy economic inflation trade market gdp finance bank currency tax investment unemployment growth price stock share sp500 earnings bond dividend portfolio revenue fiscal monetary naira exchange forex financial investing cryptocurrency bitcoin".split(),
     "news": "news headline breaking update journalism journalist".split(),
     "society": "discrimination inequality culture social gender migration poverty education community identity racism society".split(),
@@ -67,11 +67,56 @@ def _clean_subject(q):
 
 def analyze(query):
     original = re.sub(r"\s+", " ", query).strip()
-    subject, intent = _clean_subject(original)
+    # Keep writing preferences for the author, away from provider queries and passage matching.
+    topic = re.split(
+        r"[,;.!?]\s*(?:(?:please|and)\s+)*(?:let it be|make (?:it|this)|(?:give|write) (?:me )?a "
+        r"|be |explain in |in (?:great )?detail|very detailed|comprehensive\b)",
+        original, maxsplit=1, flags=re.I,
+    )[0]
+    topic = re.sub(r"\s+(?:in (?:great |full )?detail|in depth|comprehensively|please)[.!?]*$", "", topic, flags=re.I)
+    topic = re.sub(
+        r"^(?:please )?(?:give me |write |provide )?(?:a |an )?(?:detailed|comprehensive|in[- ]depth) "
+        r"(?:report|analysis|overview|account|summary) (?:on|of|about) ", "", topic, flags=re.I,
+    )
+    topic = re.sub(r"^(?:please )?(?:can|could|would) you (?:please )?", "", topic, flags=re.I)
+    # Distinguish a request for reactions from a factual question about a platform.
+    blogs = bool(re.search(r"\b(?:blogs?|bloggers?|blog posts?)\b", topic, re.I))
+    platform_re = r"Hacker News|Reddit|Mastodon|Lemmy|X|Twitter|Bluesky"
+    platform = re.search(rf"\b(?:on|from) ({platform_re})\b", topic, re.I)
+    platform_users = re.search(rf"\b({platform_re}) (?=users?\b)", topic, re.I)
+    cleaned = topic
+    if platform_users and not platform:
+        platform = platform_users
+        cleaned = topic[:platform.start()] + topic[platform.end():]
+    cleaned = re.sub(rf"\b(?:on|from) (?:social media|{platform_re})\b", "", cleaned, flags=re.I)
+    cleaned = " ".join(cleaned.split())
+    trending = re.search(r"\btrending on (?:social media|" + platform_re + r") (?:about|for|in)\b", topic, re.I)
+    discussion = not blogs and bool(trending or re.search(
+        r"\b(?:what (?:are|do|did|have) (?:people|users|fans|developers|traders|everyone|folks) "
+        r"(?:online )?(?:say|saying|think|thinking|said)|how (?:are|did) (?:people|users|fans) (?:react|reacting)"
+        r"|social media (?:saying|talking)|(?:public|online|social media|community|fan) (?:reactions?|discussion|sentiment|opinion|response)"
+        r"|(?:posts?|comments?|discussions?|reactions?) (?:from|on|about|to))\b", cleaned, re.I))
+    if trending:
+        topic = topic[trending.end():].strip()
+    elif discussion:
+        topic = re.sub(r"^.*?\b(?:saying|talking|say|think|thinking|said|reactions?|reacting|react|discussions?|sentiment|opinion|response|posts?|comments?)\s+(?:online\s+)?(?:about|to|of|on|around|regarding|over)\s+", "", cleaned, flags=re.I)
+    if blogs:
+        topic = re.sub(r"^(?:(?:show|find|search|give) (?:me )?)?(?:popular |recent |latest )?blogs?(?: posts?)? (?:on|about|covering) ", "", topic, flags=re.I)
+        topic = re.sub(r"^what (?:are|do) bloggers (?:saying|say|think) (?:about|of) ", "", topic, flags=re.I)
+    subject, intent = _clean_subject(topic or original)
+    today = datetime.date.today()
+    review = year_review.requested_year(subject, today)
+    if review:
+        return {"query": original, "subject": str(review), "search_text": f"{review} world events",
+                "terms": [str(review)], "intent": "year_review", "discipline": "history",
+                "discipline_hits": 0, "compare": None, "ranking": None, "headlines": False,
+                "story": True, "needs_current": False, "review_year": review,
+                "through": min(today, datetime.date(review, 12, 31)).isoformat()}
+    subject = re.sub(r"^(?:everything that |what )?happened (?:in |to |during )?", "", subject, flags=re.I) or subject
     story = intent == "story" or bool(re.search(r"\b(?:story of|chronology|timeline|narrative|tell the story)\b", original, re.I))
     compare = None
     for pat in COMPARE:
-        m = pat.search(original.rstrip("?. "))
+        m = pat.search(topic.rstrip("?. "))
         if m:
             a, b = m.group(1).strip(" ,"), m.group(2).strip(" ,")
             if a and b:
@@ -90,7 +135,7 @@ def analyze(query):
         hits = len(stems & {textutil.stem(w) for w in words})
         if hits > best_hits:
             best, best_hits = name, hits
-    current = bool(CURRENT.search(original)) or str(datetime.date.today().year) in terms
+    current = bool(CURRENT.search(original)) or (discussion and not textutil.years_in(original))
     if best == "economics" and not textutil.years_in(original) and stems & {"price", "rate", "quote"}:
         current = True
     if best == "sports" and stems & {"score", "fixture", "standing"} and not textutil.years_in(original):
@@ -100,7 +145,8 @@ def analyze(query):
     return {
         "query": original, "subject": subject, "search_text": search_text, "terms": sorted(set(terms)),
         "intent": intent, "discipline": best, "discipline_hits": best_hits, "compare": compare,
-        "story": story, "needs_current": current,
+        "story": story, "needs_current": current, "discussion": discussion, "blogs": blogs,
+        "platform": platform[1].lower() if platform and discussion else "",
         "ranking": comparison.criterion(original, subject) if not compare else None,
         "headlines": current and (not terms or bool(stems & {"news", "headline", "break", "update"})),
     }
@@ -111,8 +157,13 @@ def _direction(idx, label, queries, terms):
 
 
 def plan(an, cfg, exclude=()):
+    if an.get("review_year"):
+        dirs = year_review.directions(an["review_year"], cfg["directions"], datetime.date.fromisoformat(an["through"]))
+        return [d for d in dirs if d["id"] not in exclude]
     st = an["search_text"]
     dirs = [_direction(1, "Core question", [st], an["terms"])]
+    if an.get("discussion") and an.get("platform"):
+        return dirs
     if an["headlines"] and not an["terms"]:
         return dirs
     n = 2
@@ -124,6 +175,17 @@ def plan(an, cfg, exclude=()):
         both = " ".join(w for w in textutil.tokens(" ".join(an["compare"])) if w not in textutil.STOP)
         dirs.append(_direction(n, "Direct comparison", [f"{both} comparison"], ["comparison", "difference", "compare"]))
         n += 1
+    if (an["intent"] in {"why", "how", "causes", "investigate"} and not an["compare"]
+            and not an.get("ranking") and len(st.split()) >= 4):
+        # Ask for the concepts directly rather than appending more words to a long question.
+        words = [w for w in st.split() if w not in {
+            "affect", "affects", "impact", "impacts", "effect", "effects", "happen", "happened",
+            "causes", "cause", "role", "relationship", "connection", "influence", "influences",
+            "important", "main", "key", "work", "works", "everything", "understand", "know",
+        }]
+        if 2 <= len(words) < len(st.split()):
+            dirs.append(_direction(n, "Key concepts", [" ".join(words)], textutil.content_terms(" ".join(words))))
+            n += 1
     if an["needs_current"]:
         year = str(datetime.date.today().year)
         recent = " ".join(w for w in st.split() if w != year) + " " + year

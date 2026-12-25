@@ -33,7 +33,7 @@
   <p>Your questions and reports are stored as described in the <a href="/privacy">privacy policy</a>. You can delete them at any time.</p>
 
   <h2>Availability and limits</h2>
-  <p>The service may be slow, limited or unavailable, particularly when the search providers it depends on are. Research is kept for {{ settings.retention_days }} days, and the number of requests per browser is limited.</p>
+  <p>The service may be slow, limited or unavailable, particularly when the search providers it depends on are. Research is kept for {{ settings.retention_days }} days.{% if settings.rate_runs %} The number of requests per browser is limited.{% endif %}</p>
 
   <h2>Liability</h2>
   <p>To the extent the law allows, U-R-E is provided as it is, without promises about accuracy or availability, and {{ who }} is not liable for loss that results from relying on a report or from the service being unavailable. Nothing here limits rights you have by law that cannot be limited.</p>
