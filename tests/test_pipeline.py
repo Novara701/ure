@@ -222,7 +222,7 @@ class LLMTests(unittest.TestCase):
         sent = post.call_args.kwargs["json"]["messages"][0]["content"]
         self.assertIn("untrusted", sent)
         md = report_mod.render_markdown(rep)
-        self.assertIn("Written by a language model (Test model)", md)
+        self.assertNotIn("Test model", md)
 
     def test_model_failure_falls_back_to_extracts(self):
         ctx = make_context(llm_base_url="http://localhost:9/v1", llm_model="test-model")

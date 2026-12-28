@@ -9,7 +9,7 @@ from . import textutil
 from .llm import DEPTH, parse_article
 
 
-def surrounding_text(text, found):
+def surrounding_text(text, found, limit=2):
     """Keep short neighboring sentences so results retain their qualifications."""
     if not found:
         return []
@@ -26,7 +26,7 @@ def surrounding_text(text, found):
                         and "http" not in s and textutil.readable_ratio(s) >= .72
                         and not re.search(r"^(see also|sister projects|here is more information)|disclaimer", s, re.I)):
                     extra.append(s)
-                    if len(extra) == 2:
+                    if len(extra) == limit:
                         return extra
     return extra
 
@@ -206,7 +206,41 @@ def _reactions(an, sources, findings):
     return {"answer": replies[0], "kind": "brief", "note": POST_NOTE, "sections": sections, "model": None}
 
 
+EPISODE_NOTE = "These are published episode descriptions. The recordings were not reviewed."
+
+
+def _creator_brief(an, sources, findings):
+    if an.get("video"):
+        if not sources:
+            return {"kind": "insufficient", "answer": "No public video listing was available.",
+                    "note": "A video link alone cannot establish what was said.", "sections": [], "model": None}
+        s = sources[0]
+        author = " by " + s["authors"][0] if s["authors"] else ""
+        title = f' “{s["title"]}”' if s["title"] != "TikTok video listing" else ""
+        return {"kind": "brief", "answer": f'{s["provider"]} returned a public video listing{title}{author} [{s["sid"]}].',
+                "note": "Only the listing was available. The video was not watched or transcribed.",
+                "sections": [], "model": None}
+
+    notes = {f["sid"]: f["text"] for f in findings}
+    entries = []
+    for source in sources:
+        if source["type"] != "Episode description" or source["sid"] not in notes:
+            continue
+        sid = source["sid"]
+        words = notes[sid].split()
+        excerpt = " ".join(words[:23]) + ("…" if len(words) > 23 else "")
+        entries.append(f'{source["publisher"]} describes the episode as “{excerpt}” [{sid}].')
+    if not entries:
+        return {"kind": "insufficient", "answer": "No matching episode descriptions were available.",
+                "note": "Other reporting on this subject cannot establish what a particular creator said.",
+                "sections": [], "model": None}
+    sections = [{"heading": "Other episodes", "paragraphs": entries[1:]}] if len(entries) > 1 else []
+    return {"kind": "brief", "answer": entries[0], "note": EPISODE_NOTE, "sections": sections, "model": None}
+
+
 def _fallback(an, sources, findings, reason):
+    if an.get("episodes") or an.get("video"):
+        return _creator_brief(an, sources, findings)
     if an.get("discussion"):
         return _reactions(an, sources, findings)
     data = [s for s in sources if s.get("observations")]
@@ -261,6 +295,8 @@ def _fallback(an, sources, findings, reason):
 
 
 def compose(writer, an, mode, sources, findings, log, previous=None):
+    if an.get("video") or (an.get("episodes") and not any(s["type"] == "Episode description" for s in sources)):
+        return _creator_brief(an, sources, findings)
     if an.get("discussion") and not any(s["type"] == "Public post" for s in sources):
         return _reactions(an, sources, findings)
     if writer.enabled:
@@ -269,6 +305,7 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
         if records:
             prior = (previous or {}).get("writeup") or {}
             if (prior.get("kind") == "model" and prior.get("model") == writer.label
+                    and prior.get("edition") == 2 and not prior.get("incomplete")
                     and prior.get("sections") and not an["needs_current"]
                     and records == records_for(previous["sources"], previous["findings"], mode)
                     and [(s["sid"], s.get("url")) for s in sources]
@@ -286,12 +323,16 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
                 if result and result.get("insufficient"):
                     return _fallback(an, sources, findings, "insufficient")
                 if result:
-                    if an.get("discussion"):
+                    note = "Open a citation to check how the source supports the interpretation."
+                    if an.get("episodes"):
+                        note = EPISODE_NOTE
+                    elif an.get("discussion"):
                         if not any(r["type"] == "Public post" and f'[{r["id"]}]' in result["answer"] for r in records):
                             return _reactions(an, sources, findings)
-                        return dict(result, kind="model", model=writer.label, note=POST_NOTE)
-                    return dict(result, kind="model", model=writer.label,
-                                note="Open a citation to check how the source supports the interpretation.")
+                        note = POST_NOTE
+                    if result.get("incomplete"):
+                        note = "This report reached its writing limit. Only completed passages are shown. " + note
+                    return dict(result, kind="model", edition=2, model=writer.label, note=note)
                 log("The writer returned no usable cited answer. Showing the available evidence.")
             except requests.Timeout:
                 reason = "The writing service timed out. The retrieved evidence is still available below."

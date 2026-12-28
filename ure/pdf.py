@@ -69,7 +69,7 @@ def render_article(rep, reference):
         for y in (HEIGHT-55, 48):
             canvas.line(44, y, WIDTH-44, y)
         canvas.setFont(sans, 9)
-        footer = ("Written with a language model. Check the linked sources for context." if article["model"]
+        footer = ("Open the linked references to check the evidence behind each claim." if article["model"]
                   else "Selected source quotations. Open the linked references for context.")
         canvas.drawString(44, 30, footer)
         canvas.setFont(label, 9)
@@ -96,7 +96,7 @@ def render_article(rep, reference):
                        f'<font name="{label}" color="{PURPLE}" size="9">THE SHORT ANSWER</font><br/>')]
     if rep["scope"].get("freshness"):
         story.append(Paragraph(escape(rep["scope"]["freshness"]), small))
-    if any(refs[sid].get("type") == "Public post" for sid in used):
+    if article.get("incomplete") or any(refs[sid].get("type") in {"Public post", "Episode description"} for sid in used):
         story.append(Paragraph(escape(article["note"]), small))
     for section in article["sections"]:
         story.append(Paragraph(escape(section["heading"]), heading))
@@ -110,6 +110,8 @@ def render_article(rep, reference):
             note = " (abstract only)" if s["retrieval"].startswith("Abstract") else ""
             if s.get("type") == "Public post":
                 note = " (public post, claims unverified)"
+            elif s.get("type") == "Episode description":
+                note = " (episode notes only)"
             text = escape(reference(s) + note)
             badge = f'<font name="{label}" color="#936630">[{sid}]</font>'
             story.append(Paragraph(badge + "&nbsp;&nbsp;&nbsp; " + linked(sid, text), source))

@@ -244,7 +244,9 @@ class ResearchFlowTests(unittest.TestCase):
         an = understand.analyze("What is the latest news?")
         self.assertEqual(search.select_providers([Mwmbl(), GDELT()], an), [])
         selected = search.select_providers(make_context().providers, an)
-        self.assertEqual({p.name for p in selected}, {"BBC News", "Al Jazeera", "The Guardian", "UN News", "France 24"})
+        self.assertTrue(all(isinstance(p, NewsFeed) for p in selected))
+        self.assertTrue({"BBC News", "Al Jazeera", "The Guardian", "UN News", "France 24", "NPR", "Sky News"}
+                        <= {p.name for p in selected})
 
     def test_malformed_web_record_does_not_discard_good_results(self):
         rows = [{"title": [1], "url": "https://example.org/invalid"},

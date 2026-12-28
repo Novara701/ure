@@ -47,14 +47,13 @@
             {% for paragraph in part.paragraphs %}<p class="passage">{{ paragraph|cites }}</p>{% endfor %}
           </section>
           {% endfor %}
-          <p class="writer-note">{% if article.reused %}The same evidence supported your recent answer, so U-R-E reused it. {% endif %}{% if article.model %}Written by a language model ({{ article.model }}). {% endif %}{{ article.note }}</p>
+          <p class="writer-note">{% if article.reused %}The same evidence supported your recent answer, so U-R-E reused it. {% endif %}{{ article.note }}</p>
         </div>
         {% else %}
         <h2>Summary</h2>
         {% if rep.scope.freshness %}<p class="notice">{{ rep.scope.freshness }}</p>{% endif %}
         {% if rep.generated_summary %}
         <p class="passage">{{ rep.generated_summary.text|cites }}</p>
-        <p class="note">Written by a language model ({{ rep.generated_summary.model }}).</p>
         {% endif %}
         {% endif %}
         {% for s in rep.sources if s.observations %}
@@ -231,7 +230,6 @@
           {% if rep.method.research_seconds is defined and rep.method.research_seconds is not none %}
           <div><dt>Time spent</dt><dd>{{ rep.method.research_seconds }} seconds researching and {{ rep.method.writing_seconds }} seconds writing</dd></div>
           {% endif %}
-          <div><dt>Language model</dt><dd>{{ rep.method.model if rep.method.model else 'Not used' }}</dd></div>
         </dl>
         {% if log_lines %}
         <details class="more">

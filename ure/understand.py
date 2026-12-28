@@ -5,6 +5,7 @@ import re
 from collections import Counter
 
 from . import comparison, textutil, year_review
+from .creators import episode_request, video_link
 
 LEAD_INS = [
     (r"^(?:please\s+)?(?:tell|give|write|narrate)(?: me)? (?:the |a )?(?:story|narrative|history) (?:of|behind|about)\s+", "story"),
@@ -81,7 +82,7 @@ def analyze(query):
     topic = re.sub(r"^(?:please )?(?:can|could|would) you (?:please )?", "", topic, flags=re.I)
     # Distinguish a request for reactions from a factual question about a platform.
     blogs = bool(re.search(r"\b(?:blogs?|bloggers?|blog posts?)\b", topic, re.I))
-    platform_re = r"Hacker News|Reddit|Mastodon|Lemmy|X|Twitter|Bluesky"
+    platform_re = r"Hacker News|Reddit|Mastodon|Lemmy|X|Twitter|Bluesky|TikTok|YouTube"
     platform = re.search(rf"\b(?:on|from) ({platform_re})\b", topic, re.I)
     platform_users = re.search(rf"\b({platform_re}) (?=users?\b)", topic, re.I)
     cleaned = topic
@@ -103,9 +104,15 @@ def analyze(query):
     if blogs:
         topic = re.sub(r"^(?:(?:show|find|search|give) (?:me )?)?(?:popular |recent |latest )?blogs?(?: posts?)? (?:on|about|covering) ", "", topic, flags=re.I)
         topic = re.sub(r"^what (?:are|do) bloggers (?:saying|say|think) (?:about|of) ", "", topic, flags=re.I)
+    video = video_link(original)
+    episodes = None if video else episode_request(original)
+    if video or episodes:
+        discussion = False
     subject, intent = _clean_subject(topic or original)
+    if episodes:
+        subject = episodes["topic"] or episodes["show"] or subject
     today = datetime.date.today()
-    review = year_review.requested_year(subject, today)
+    review = None if video or episodes else year_review.requested_year(subject, today)
     if review:
         return {"query": original, "subject": str(review), "search_text": f"{review} world events",
                 "terms": [str(review)], "intent": "year_review", "discipline": "history",
@@ -145,9 +152,10 @@ def analyze(query):
     return {
         "query": original, "subject": subject, "search_text": search_text, "terms": sorted(set(terms)),
         "intent": intent, "discipline": best, "discipline_hits": best_hits, "compare": compare,
+        "video": video, "episodes": episodes,
         "story": story, "needs_current": current, "discussion": discussion, "blogs": blogs,
         "platform": platform[1].lower() if platform and discussion else "",
-        "ranking": comparison.criterion(original, subject) if not compare else None,
+        "ranking": comparison.criterion(original, subject) if not (compare or episodes or video) else None,
         "headlines": current and (not terms or bool(stems & {"news", "headline", "break", "update"})),
     }
 
@@ -160,9 +168,13 @@ def plan(an, cfg, exclude=()):
     if an.get("review_year"):
         dirs = year_review.directions(an["review_year"], cfg["directions"], datetime.date.fromisoformat(an["through"]))
         return [d for d in dirs if d["id"] not in exclude]
+    if an.get("video"):
+        return [_direction(1, "Public video listing", [an["video"][1]], [])]
+    if an.get("episodes") and not an["episodes"]["topic"]:
+        return [_direction(1, "Published episode notes", [an["episodes"]["show"]], an["terms"])]
     st = an["search_text"]
     dirs = [_direction(1, "Core question", [st], an["terms"])]
-    if an.get("discussion") and an.get("platform"):
+    if an.get("publication") or (an.get("discussion") and an.get("platform")):
         return dirs
     if an["headlines"] and not an["terms"]:
         return dirs

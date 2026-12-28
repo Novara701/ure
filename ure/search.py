@@ -7,12 +7,19 @@ from collections import Counter
 from . import comparison, textutil, verify
 from .community import Community, DevCommunity, HackerNews, social_url
 from .publishers import Publisher, shortlist
+from .creators import Podcasts, VideoLink
 from .indicators import WorldBank, indicator_codes
 from .providers import EuropePMC, GDELT, NewsFeed, Wikisource, Wikipedia, WebSearch, InternetArchive, StackExchange
 from .year_review import OnThisDay
 
 
-def select_providers(providers, an):
+def select_providers(providers, an, publisher_limit=9):
+    if an.get("publication"):
+        return [p for p in providers if isinstance(p, Publisher) and p.name == an["publication"]]
+    if an.get("video"):
+        return [p for p in providers if isinstance(p, VideoLink) and p.name == an["video"][0]]
+    if an.get("episodes") and not an["episodes"]["topic"]:
+        return [p for p in providers if isinstance(p, Podcasts)]
     if an.get("review_year"):
         return [p for p in providers if isinstance(p, (Wikipedia, OnThisDay))
                 or (isinstance(p, WebSearch) and p.kind == "web" and not isinstance(p, StackExchange))]
@@ -25,9 +32,15 @@ def select_providers(providers, an):
             or (topic in {"news", "sports", "economics"} and not textutil.years_in(an["query"])))
     academic = set(an["terms"]) & {"journal", "paper", "study", "trial"}
     selected = []
-    editions = shortlist(providers, an)
+    editions = shortlist(providers, an, publisher_limit)
     technical = topic == "technology" or bool(set(an["terms"]) & {"linux", "docker", "react", "sql", "git", "rust"})
     for p in providers:
+        if isinstance(p, VideoLink):
+            continue
+        if isinstance(p, Podcasts):
+            if an.get("episodes"):
+                selected.append(p)
+            continue
         if isinstance(p, Publisher):
             if p.name in editions:
                 if p.name == "ESPN" and "football" in an["terms"] and "nfl" not in an["terms"]:
@@ -115,10 +128,18 @@ def tasks_for(providers, directions, an, counts, rounds_left=0):
                     continue
                 counts[provider.name] += 1
                 # RSS filtering needs the complete time phrases from the original subject.
-                yield provider, direction, an["subject"] if isinstance(provider, (NewsFeed, Community, DevCommunity)) else lookup
+                if isinstance(provider, Podcasts):
+                    lookup = an["query"]
+                elif isinstance(provider, (NewsFeed, Community, DevCommunity)):
+                    lookup = an["subject"]
+                yield provider, direction, lookup
 
 
 def relevance(cand, an):
+    if cand.kind == "video":
+        return 4.0 if an.get("video") else 0
+    if cand.kind == "episode":
+        return 3.4 if an.get("episodes") else 0
     if cand.observations:
         return 2.0
     terms = set(an["terms"])
@@ -200,7 +221,7 @@ def relevance(cand, an):
     n = max(len(terms), 1)
     overlap = len(terms & body) / n
     # Headline-only queries can list dated feed entries without fabricating passages.
-    if cand.kind == "news" and cand.published and not terms and an["headlines"]:
+    if cand.kind in {"news", "blog"} and cand.published and not terms and an["headlines"]:
         overlap = 1
     subjects = terms - textutil.years_in(an["query"])
     if not overlap or (subjects and not subjects & body):

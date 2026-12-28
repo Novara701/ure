@@ -10,10 +10,10 @@ For narrative reports, use a provider that supports Chat Completions. Set these 
 URE_LLM_BASE_URL=https://your-provider.example/v1
 URE_LLM_MODEL=your-model-id
 URE_LLM_KEY=your-private-key
-URE_LLM_LABEL="Name shown to readers"
+URE_LLM_LABEL="Internal writer label"
 ```
 
-U-R-E appends `/chat/completions` to the base URL. The public label is optional. Test the connection with `python tools/check_writer.py`. This sends one sample request and may incur a charge.
+U-R-E appends `/chat/completions` to the base URL. The optional label is private and used for matching cached reports. Readers do not see the provider or model name. Test the connection with `python tools/check_writer.py`. This sends one sample request and may incur a charge.
 
 The writer receives the question, selected passages, source details and relevant data. U-R-E checks citations and literal numbers against those records. A source can still be misinterpreted, so inspect the cited evidence before relying on a conclusion.
 
@@ -31,9 +31,13 @@ U-R-E selects providers by subject. The defaults include OpenAlex, Crossref and 
 | `URE_X_BEARER_TOKEN` | Enable recent public post searches with an X API bearer token. Your account needs search access and usage may incur charges. |
 | `URE_DISABLE_PROVIDERS` | Disable providers by name, separated by commas. |
 
-Topic-specific sources include TechCrunch, The Verge, DEV Community, TechCabal, Nairametrics, Punch, Premium Times, BellaNaija, ESPN, Religion News Service and Science News. RSS and Atom feeds cover recent entries. TechCrunch also supports archive searches. Headlines and previews only help find original articles.
+Topic-specific sources include TechCrunch, The Verge, DEV Community, TechCabal, Nairametrics, Punch, Premium Times, BellaNaija, ESPN, Religion News Service and Science News. RSS and Atom feeds cover recent entries. Several publications also support keyword searches of their archives, including TechCrunch, Nairametrics, Premium Times, BellaNaija, NASA and Billboard. You can limit the search to an enabled publication with “Latest news from Linda Ikeji” or “What did Channels Television report about inflation?” Headlines and previews only help find original articles.
 
 Mastodon (public hashtags visible on mastodon.social), Lemmy (lemmy.world) and Hacker News (Algolia) can surface shared links. Ask “What are people saying about Python on Hacker News?” to get attributed reactions. A named platform limits the discussion search to that service. Social searches bypass the shared response cache. Selected posts can be saved in a report and sent to the configured writer. They never count toward independent corroboration.
+
+Creator coverage uses Apple Podcasts episode listings. Try “What did Dylan Page cover this week?” or “Podcasts about clean energy”. Named shows use a catalog ID to exclude namesakes. Episode notes support attributed summaries only. An episode's catalog date does not date the events discussed. Public TikTok and YouTube video links use the platform's oEmbed service for listing details. Neither service provides a keyword index or a transcript to this integration. You can disable these tools with `URE_DISABLE_PROVIDERS=Apple Podcasts,TikTok,YouTube`.
+
+Quick, Standard, Deep and Extensive modes shortlist up to 6, 10, 14 and 18 topical publisher feeds per research run, alongside other relevant indexes. Reading limits default to 6, 16, 28 and 44 sources. Longer reports depend on evidence quality, writer capacity and time limits.
 
 Run `python tools/live_check.py` to send sample searches to the enabled providers. This script reads settings from your shell, so export any optional provider settings first. See the [research method](https://u-r-e.vercel.app/method) for source labels and coverage limits.
 

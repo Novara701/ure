@@ -141,7 +141,7 @@ def create_app(settings=None, ctx=None, *, archive=None):
             "csrf": csrf_for(g.uid), "settings": settings, "modes": settings.modes, "LABELS": verify.LABELS,
             "DEFINITIONS": verify.DEFINITIONS, "STATUSES": verify.STATUSES, "STRENGTH": verify.STRENGTH_LABELS,
             "asset": asset, "has_font": has_font, "font_url": font_url, "providers": ctx.providers, "llm_enabled": ctx.llm.enabled,
-            "llm_label": ctx.llm.label, "pdf_ok": report_mod.pdf_available(),
+            "pdf_ok": report_mod.pdf_available(),
             "canonical": (settings.base_url + request.path) if settings.base_url else "",
         }
 

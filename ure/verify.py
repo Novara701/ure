@@ -26,6 +26,7 @@ STRENGTH_LABELS = {
 }
 
 _TYPE_MAP = {
+    "episode": "Episode description", "video": "Video listing",
     "blog": "Blog article", "social": "Public post",
     "article": "Academic publication", "journal-article": "Academic publication",
     "proceedings-article": "Conference paper", "book": "Book", "book-chapter": "Book chapter",

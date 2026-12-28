@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import analyze, comparison, report as report_mod, search, textutil, understand, verify, writing, year_review
 from .net import ProviderError
+from .publishers import requested_publication
 from .providers import Wikipedia, Wikisource, crossref_lookup
 
 log = logging.getLogger("ure")
@@ -150,6 +151,12 @@ def _run(ctx, run_id, ev):
 
     ev.stage("understanding", "Reading the question")
     an = understand.analyze(row["query"])
+    if not (an.get("video") or an.get("episodes") or an.get("review_year")):
+        publication = requested_publication(row["query"], ctx.providers)
+        if publication:
+            name, topic = publication
+            an = understand.analyze(topic or "latest news")
+            an.update(query=row["query"], publication=name, needs_current=an["needs_current"] or bool(understand.CURRENT.search(row["query"])))
     ev.log(f"Subject area, estimated from keywords: {an['discipline']}.")
     if an["compare"]:
         ev.log("The question compares two things, so each is searched on its own as well as together.")
@@ -161,11 +168,14 @@ def _run(ctx, run_id, ev):
     db.set_plan(run_id, directions)
     ev.emit("plan", directions=[{"id": d["id"], "label": d["label"], "queries": d["queries"]} for d in directions])
 
-    providers = search.select_providers(ctx.providers, an)
+    feed_limit = {"quick": 6, "standard": 10, "deep": 14, "extensive": 18}[row["mode"]]
+    providers = search.select_providers(ctx.providers, an, feed_limit)
     if not providers:
         msg = "No search providers are enabled for this question. Check the server settings."
         if an.get("platform"):
             msg = "This platform is unavailable on this server. See the enabled search providers or ask about public reactions across platforms."
+        if an.get("platform") in {"tiktok", "youtube"}:
+            msg = "Platform-wide video search is unavailable. Paste a public video URL to check its listing, or ask about a creator’s podcast coverage."
         db.set_status(run_id, "error", error=msg)
         ev.emit("failed", message=msg)
         return
@@ -345,7 +355,7 @@ def _run(ctx, run_id, ev):
     by_fid = {f["fid"]: f for f in findings}
     meta = {w.sid: {"status": w.data["status"], "year": w.cand.year, "origin": w.data["origin"], "shingles": w.shingles} for w in works}
     # A reaction is evidence of what was said, never independent corroboration.
-    posts = {w.sid for w in works if w.cand.kind == "social"}
+    posts = {w.sid for w in works if w.cand.kind in {"social", "episode", "video"}}
     factual = [f for f in findings if f["sid"] not in posts]
     conflicts = analyze.disagreements(factual)
     conflicted = set()
@@ -404,9 +414,11 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
     provider_text = c.abstract or ""
     fetcher = ctx.fetcher
     try:
-        if c.kind == "social":
+        if c.kind in {"social", "episode"}:
             text = c.post_text
-            retrieval = f"Public post from {c.provider}"
+            retrieval = "Published episode notes" if c.kind == "episode" else f"Public post from {c.provider}"
+        elif c.kind == "video":
+            retrieval = f"Public {c.provider} listing"
         elif c.events or c.text_origin == "year":
             text = "\n".join(f"{day:%d %B %Y} — {entry}" for day, entry in c.events)
             if c.abstract:
@@ -480,7 +492,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
                     doi_check = "unchecked"
             with _stats_lock:
                 stats["doi_checks"][doi_check] = stats["doi_checks"].get(doi_check, 0) + 1
-        limit = 3 if original_ok else 2
+        limit = (5 if cfg["fetch"] >= 16 else 3) if original_ok else 2
         passage_terms = qterms
         if c.kind in {"news", "blog"}:
             # A specialist outlet supplies context, while the original must still
@@ -488,7 +500,9 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
             remaining = qterms - textutil.term_set(" ".join(c.topics))
             if not remaining or (an["headlines"] and remaining <= textutil.discovery_terms(text[:5000])):
                 passage_terms = textutil.term_set(c.title)
-        if c.kind == "social":
+        if c.kind == "video":
+            found = []
+        elif c.kind in {"social", "episode"}:
             found = [{"text": text, "score": 1.0, "direction": sorted(c.directions)[0]}]
         elif c.events or c.text_origin == "year":
             found = [{"text": line, "score": 3.0, "direction": sorted(c.directions)[0]}
@@ -530,6 +544,10 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
             original_ok, bool(provider_text), doi_check, bool(found), c.abstract_provider or c.provider,
             reason, encyclopedia=(c.provider == "Wikipedia"),
         )
+        if c.kind == "episode":
+            status, why = "partial", "The publisher’s episode description was retrieved. The recording and its claims were not verified."
+        if c.kind == "video":
+            status, why = "partial", "Only the public listing was returned. Video content was not reviewed."
         if c.kind == "social":
             status, why = "partial", f"{c.provider} returned this public post. Its claims have not been independently verified."
         if c.observations:
@@ -547,7 +565,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
         "published": c.published, "observations": c.observations,
         "found_by": c.found_by, "type": verify.classify(c), "origin": verify.origin_key(c), "status": status,
         "reason": why, "retrieval": retrieval, "doi_check": doi_check, "retrieved_at": now, "directions": sorted(c.directions),
-        "findings": [], "context": writing.surrounding_text(text, found) if ctx.llm.enabled and c.kind != "social" and not an.get("review_year") else [],
+        "findings": [], "context": writing.surrounding_text(text, found, 4 if cfg["fetch"] >= 16 else 2) if ctx.llm.enabled and c.kind not in {"social", "episode", "video"} and not an.get("review_year") else [],
     }
     ctx.db.save_source(ev.run_id, w.sid, _public(w.data))
     ev.emit("update", sid=w.sid, status=status, reason=why)

@@ -105,7 +105,9 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, writeup
     answered = ", ".join(p["name"] for p in coverage if p["searches"])
     dated = [s for s in sources if s.get("published") and s["findings"]]
     freshness = ""
-    if an.get("review_year"):
+    if an.get("episodes"):
+        freshness = "Episode dates refer to catalog listings. A newly listed episode may cover older events."
+    elif an.get("review_year"):
         freshness = f"Selected events from {an['review_year']} through {an['through']}. Coverage is not exhaustive."
     elif an["needs_current"]:
         cutoff = (now.date() - datetime.timedelta(days=7)).isoformat()
@@ -114,8 +116,8 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, writeup
         else:
             freshness = "This is a snapshot. Dates refer to publication, and events may have changed since then."
     limitations = [
-        ("The answer and analysis are written by a language model. Citation checks cannot confirm that a source supports every interpretation."
-         if generated else "The evidence brief uses retrieved text and direct calculations. No language model wrote the answer."),
+        ("Citation checks cannot confirm that a source supports every interpretation. Open the linked passages to check important claims."
+         if generated else "The evidence brief uses retrieved text and direct calculations."),
         "Labels show what U-R-E could confirm with automatic checks. They do not say whether a claim is true.",
         f"Search providers that answered: {answered}. Coverage depends on their indexes and is not exhaustive.",
         "Search previews and news headlines are discovery aids. Only retrieved passages and direct indicator records are evidence.",
@@ -124,6 +126,8 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, writeup
         "Independence between sources is estimated from publisher, domain and text overlap.",
     ]
 
+    if an.get("episodes"):
+        limitations.append("Episode descriptions are supplied by publishers. They cannot independently confirm an event or the exact words spoken.")
     if an.get("discussion"):
         limitations.append("Public posts are individual reactions. They are excluded from agreement and disagreement checks.")
     counts = Counter(s["status"] for s in sources)
@@ -195,13 +199,11 @@ def _article_blocks(rep):
             yield "h2", section["heading"]
             for paragraph in section["paragraphs"]:
                 yield "body", paragraph
-        credit = f"Written by a language model ({article['model']}). " if article["model"] else ""
-        yield "small", credit + article["note"]
+        yield "small", article["note"]
     elif rep.get("generated_summary"):
         old = rep["generated_summary"]
         yield "h2", "Summary"
         yield "body", old["text"]
-        yield "small", f"Written by a language model ({old['model']})."
     if rep["scope"].get("freshness"):
         yield "small", rep["scope"]["freshness"]
     if any(s.get("observations") for s in rep["sources"]):

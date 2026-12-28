@@ -12,6 +12,9 @@ from ure.providers import NewsFeed, Wikipedia, crossref_lookup, default_provider
 from ure import textutil  # noqa: E402
 
 SAMPLES = {
+    "Apple Podcasts": "What did Dylan Page cover this week?",
+    "TikTok": "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+    "YouTube": "https://www.youtube.com/watch?v=wyDyJ4dcPXY",
     "Mastodon": "python", "Hacker News": "python", "Lemmy": "linux", "DEV Community": "python",
     "Reddit": "football", "X": "football", "TechCrunch": "apple",
     "On This Day": "2020/january", "Internet Archive": "church history", "Stack Overflow": "python sort list",

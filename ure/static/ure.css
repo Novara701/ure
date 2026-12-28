@@ -526,6 +526,9 @@ dialog[open]::backdrop { animation: fade-in var(--t-enter) var(--ease); }
 }
 
 /* Provider and evidence details */
+#provider-filter { margin-top: 16px; width: 100%; font: inherit; font-size: 16px; padding: 11px 14px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 10px; }
+#provider-filter::placeholder { color: var(--ink2); }
+#provider-count:empty { display: none; }
 .provider-group { border-bottom: 1px solid var(--rule); }
 .provider-group summary { padding: 14px 0; cursor: pointer; font-size: 15px; font-weight: 600; }
 .provider-group summary::marker, .provider-group[open] summary, .provider-group summary:hover { color: var(--accent); }

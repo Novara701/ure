@@ -80,6 +80,35 @@
     if (e.target.closest && e.target.closest('[data-print]')) window.print();
   });
 
+  var filter = document.getElementById('provider-filter');
+  if (filter) {
+    document.getElementById('source-search').hidden = false;
+    var groups = document.querySelectorAll('#providers details');
+    var filtering = false;
+    function filterProviders() {
+      var words = filter.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+      var total = 0;
+      groups.forEach(function (group) {
+        var matches = 0;
+        if (!filtering) group.dataset.wasOpen = String(group.open);
+        group.querySelectorAll('dl > div').forEach(function (item) {
+          var description = item.textContent.toLowerCase();
+          item.hidden = !words.every(function (word) { return description.includes(word); });
+          if (!item.hidden) matches++;
+        });
+        total += matches;
+        group.hidden = !matches;
+        group.open = words.length ? !!matches : group.dataset.wasOpen === 'true';
+        group.querySelector('summary span').textContent = matches;
+      });
+      filtering = words.length > 0;
+      document.getElementById('provider-count').textContent = filtering ?
+        (total ? total + (total === 1 ? ' match' : ' matches') : 'No matches. Try a different topic or name.') : '';
+    }
+    filter.addEventListener('input', filterProviders);
+    filterProviders();
+  }
+
   /* live run */
   var live = document.querySelector('[data-page="live"]');
   if (live && live.getAttribute('data-status') !== 'error') {

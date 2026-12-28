@@ -102,7 +102,7 @@ class ArticleTests(unittest.TestCase):
         rep = ctx.db.get_run(rid)["report"]
         del rep["writeup"]
         ctx.db.save_report(rid, rep, {})
-        self.assertIn("Test writer", client.get("/r/" + rid).get_data(as_text=True))
+        self.assertNotIn("Test writer", client.get("/r/" + rid).get_data(as_text=True))
         self.assertIn(rep["generated_summary"]["text"], report.render_text(rep))
 
     def test_rejection_does_not_break_research_or_expose_tokens(self):

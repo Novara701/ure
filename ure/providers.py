@@ -509,12 +509,30 @@ class EuropePMC:
 
 def provider_groups(providers):
     from .community import Community, DevCommunity
-    groups = {"Web and reference": [], "Research and data": [], "News and blogs": [], "Social and community": []}
+    from .creators import Podcasts, VideoLink
+    from .publishers import Publisher
+    beats = {
+        "Nigeria and Africa": {"ng", "africa"},
+        "Technology and online culture": {"tech", "ai", "apple", "google", "programming", "openai", "social", "security", "gaming"},
+        "Science, health and climate": {"science", "health", "nature", "climate", "space"},
+        "Business and finance": {"finance", "crypto", "investing"},
+        "Sports": {"sport", "football", "arsenal", "liverpool", "cricket", "racing"},
+        "Religion and ideas": {"religion", "faith", "islam", "catholic", "judaism", "philosophy", "history"},
+        "Arts and entertainment": {"film", "culture", "music", "celebrity"},
+    }
+    groups = {name: [] for name in ("Web and reference", "Research and data", "Creators and video links",
+                                   "Social and community", "News and public affairs", *beats)}
     for p in providers:
-        if isinstance(p, Community):
+        if isinstance(p, (Podcasts, VideoLink)):
+            group = "Creators and video links"
+        elif isinstance(p, Community):
             group = "Social and community"
-        elif isinstance(p, (NewsFeed, DevCommunity, GDELT)):
-            group = "News and blogs"
+        elif isinstance(p, Publisher):
+            group = next((label for label, tags in beats.items() if tags & p.tags), "News and public affairs")
+        elif isinstance(p, DevCommunity):
+            group = "Technology and online culture"
+        elif isinstance(p, (NewsFeed, GDELT)):
+            group = "News and public affairs"
         elif isinstance(p, (OpenAlex, Crossref, EuropePMC)) or p.name == "World Bank":
             group = "Research and data"
         else:
@@ -525,6 +543,7 @@ def provider_groups(providers):
 
 def default_providers(settings):
     from . import community, publishers
+    from .creators import Podcasts, VideoLink
     from .indicators import WorldBank
     from .year_review import OnThisDay
 
@@ -537,6 +556,7 @@ def default_providers(settings):
         NewsFeed("France 24", "International news from France 24.", "https://www.france24.com/en/rss"),
         NewsFeed("Al Jazeera", "International headlines from Al Jazeera.", "https://www.aljazeera.com/xml/rss/all.xml"),
     ]
+    items.extend([Podcasts(), VideoLink("TikTok"), VideoLink("YouTube")])
     items.extend(community.providers(settings))
     items.extend(publishers.publishers())
     if settings.tavily_key:

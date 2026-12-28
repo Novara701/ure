@@ -25,18 +25,18 @@ BASE_MODES = {
     },
     "standard": {
         "label": "Standard research",
-        "note": "Several search directions and a focused explanation with citations.",
-        "directions": 4, "rounds": 1, "per_query": 8, "fetch": 12, "budget": 120, "wiki_full": 1, "per_direction": 4,
+        "note": "A detailed explanation with concrete examples and citations.",
+        "directions": 4, "rounds": 1, "per_query": 10, "fetch": 16, "budget": 120, "wiki_full": 1, "per_direction": 4,
     },
     "deep": {
         "label": "Deep research",
         "note": "Up to two rounds of research for a detailed analysis with citations.",
-        "directions": 6, "rounds": 2, "per_query": 10, "fetch": 24, "budget": 300, "wiki_full": 2, "per_direction": 5,
+        "directions": 6, "rounds": 2, "per_query": 12, "fetch": 28, "budget": 300, "wiki_full": 2, "per_direction": 5,
     },
     "extensive": {
         "label": "Extensive investigation",
         "note": "Up to three rounds of discovery, within the time and fetch limits set on this server.",
-        "directions": 9, "rounds": 3, "per_query": 10, "fetch": 40, "budget": 600, "wiki_full": 3, "per_direction": 6,
+        "directions": 9, "rounds": 3, "per_query": 14, "fetch": 44, "budget": 600, "wiki_full": 3, "per_direction": 6,
     },
 }
 
