@@ -238,6 +238,81 @@ def _creator_brief(an, sources, findings):
     return {"kind": "brief", "answer": entries[0], "note": EPISODE_NOTE, "sections": sections, "model": None}
 
 
+def _evidence_brief(an, sources, findings, reason):
+    """Use only attributable passages, even when the writer declines to draw a conclusion."""
+    from .search import explanation_pattern
+
+    pattern = explanation_pattern(an)
+    terms = set(an["terms"])
+    by_id = {s["sid"]: s for s in sources if s["status"] in {"verified", "partial", "conflicting"}}
+    choices = []
+    for f in findings:
+        source = by_id.get(f["sid"])
+        text = f["text"].strip()
+        if (not source or source.get("type") in {"Public post", "Episode description", "Video listing"}
+                or re.search(r"\[S\d+\]|https?://|[<>]", text) or text.endswith("?")):
+            continue
+        words = textutil.term_set(text)
+        matched = terms & words
+        if terms and not matched and not an.get("ranking"):
+            continue
+        title = textutil.term_set(source["title"])
+        quality = len(matched) / max(1, len(terms))
+        if pattern and pattern.search(text):
+            quality += .65
+        if terms and terms <= (title | words):
+            quality += .4
+        if source["status"] == "verified":
+            quality += .3
+        if f.get("strength") == "strong":
+            quality += .25
+        if f.get("strength") == "disputed":
+            quality -= .5
+        if an["needs_current"] and source.get("published"):
+            quality += .25
+        choices.append((quality, f.get("score", 0), source, text, words))
+
+    excerpts, seen, origins = [], [], set()
+    for _, _, source, text, words in sorted(choices, key=lambda item: item[:2], reverse=True):
+        origin = source.get("origin") or source["sid"]
+        if origin in origins or any(textutil.jaccard(words, other) > .55 for other in seen):
+            continue
+        origins.add(origin)
+        seen.append(words)
+        label = "From the abstract, " if source.get("retrieval", "").startswith("Abstract") else ""
+        excerpts.append(f'{label}“{text}” [{source["sid"]}].')
+        if len(excerpts) == 3:
+            break
+
+    if not excerpts:
+        topic = an["search_text"][:160]
+        suffix = {"origin": "earliest records", "story": "timeline", "why": "causes",
+                  "how": "how it works", "causes": "underlying causes", "define": "definition"}.get(
+                      an["intent"], "primary sources")
+        if an["needs_current"]:
+            suffix = "latest official release"
+        suggested = f"{topic} {suffix}"
+        if sources:
+            noun = "source" if len(sources) == 1 else "sources"
+            answer = f"The search found {len(sources)} possible {noun} for “{topic}”. "
+            answer += "The listings below are leads only. No readable passage could substantiate an answer."
+        else:
+            answer = f"The search returned no usable sources for “{topic}”."
+        return {"kind": "insufficient", "model": None, "answer": answer, "sections": [],
+                "suggested_query": suggested, "note": f'Try searching for “{suggested}” or add a name, place or date.'}
+
+    notes = []
+    if any(f.get("strength") == "disputed" for f in findings):
+        notes.append("Some passages may conflict. Compare the accounts in the Evidence section.")
+    if reason == "insufficient":
+        notes.append("These passages provide context, but they do not establish a definitive answer.")
+    elif reason:
+        notes.append(reason)
+    return {"kind": "partial", "model": None, "answer": excerpts[0],
+            "sections": [{"heading": "Other accounts", "paragraphs": excerpts[1:]}] if excerpts[1:] else [],
+            "note": " ".join(notes)}
+
+
 def _fallback(an, sources, findings, reason):
     if an.get("episodes") or an.get("video"):
         return _creator_brief(an, sources, findings)
@@ -271,27 +346,7 @@ def _fallback(an, sources, findings, reason):
     if fact:
         article.update(kind="fact", answer=fact, note="Direct quotation from the cited source.")
         return article
-    if not findings or reason == "insufficient":
-        article.update(kind="insufficient", answer="The available evidence does not establish an answer to this question.",
-                       note="Try narrowing the question, specifying a time period or searching another direction.")
-        return article
-
-    # A short, transparent reading guide when no model is available. Keep original wording in the evidence panel.
-    available = {f["sid"] for f in findings}
-    origins = {s["origin"] for s in sources if s["sid"] in available}
-    disputed = [f for f in findings if f["strength"] == "disputed"]
-    strong = [f for f in findings if f["strength"] == "strong"]
-    if disputed:
-        ids = list(dict.fromkeys(f["sid"] for f in disputed))[:3]
-        article["answer"] = "The sources contain a possible disagreement. Compare the original statements before drawing a conclusion " + " ".join(f"[{sid}]" for sid in ids) + "."
-    elif strong:
-        refs = " ".join(f"[{sid}]" for sid in strong[0]["sources"][:3])
-        article["answer"] = f"Independent sources report overlapping findings {refs}. Their original wording is available below."
-    elif len(origins) == 1:
-        article["answer"] = f"Only one independent source supplied relevant text [{findings[0]['sid']}]. The result needs corroboration."
-    else:
-        article["answer"] = "The retrieved sources cover the question, but the automatic checks found no clear agreement between independent sources."
-    return article
+    return _evidence_brief(an, sources, findings, reason)
 
 
 def compose(writer, an, mode, sources, findings, log, previous=None):
@@ -305,7 +360,7 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
         if records:
             prior = (previous or {}).get("writeup") or {}
             if (prior.get("kind") == "model" and prior.get("model") == writer.label
-                    and prior.get("edition") == 2 and not prior.get("incomplete")
+                    and prior.get("edition") == 3 and not prior.get("incomplete")
                     and prior.get("sections") and not an["needs_current"]
                     and records == records_for(previous["sources"], previous["findings"], mode)
                     and [(s["sid"], s.get("url")) for s in sources]
@@ -332,7 +387,7 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
                         note = POST_NOTE
                     if result.get("incomplete"):
                         note = "This report reached its writing limit. Only completed passages are shown. " + note
-                    return dict(result, kind="model", edition=2, model=writer.label, note=note)
+                    return dict(result, kind="model", edition=3, model=writer.label, note=note)
                 log("The writer returned no usable cited answer. Showing the available evidence.")
             except requests.Timeout:
                 reason = "The writing service timed out. The retrieved evidence is still available below."

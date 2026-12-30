@@ -32,9 +32,23 @@ def tokens(text):
     return [w.lower().replace("\u2019", "'") for w in _WORD.findall(text or "")]
 
 
+_SPELLINGS = {
+    british + suffix: american + suffix
+    for british, american in (("colour", "color"), ("behaviour", "behavior"), ("favour", "favor"),
+                              ("neighbour", "neighbor"), ("centre", "center"), ("theatre", "theater"),
+                              ("organisation", "organization"), ("defence", "defense"), ("labour", "labor"))
+    for suffix in ("", "s", "ed", "ing", "al")
+}
+
+
+def alternate_spelling(text):
+    return " ".join(_SPELLINGS.get(w, w) for w in text.split())
+
+
 def stem(w):
     w = w.removesuffix("'s")
-    if w in {"news", "tennis", "economics", "series", "physics", "analysis", "business"}:
+    w = _SPELLINGS.get(w, w)
+    if w in {"news", "tennis", "economics", "series", "physics", "analysis", "business", "christmas"}:
         return w
     if len(w) > 5 and w.endswith("ies"):
         return w[:-3] + "y"

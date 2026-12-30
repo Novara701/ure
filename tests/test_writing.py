@@ -114,7 +114,7 @@ class ArticleTests(unittest.TestCase):
             self.assertNotEqual(rep["writeup"]["kind"], "model")
             self.assertIsNone(rep["generated_summary"])
             self.assertTrue(rep["findings"])
-        self.assertEqual(rep["writeup"]["kind"], "insufficient")
+        self.assertEqual(rep["writeup"]["kind"], "partial")
         ctx = hosted()
         with patch("ure.llm.requests.post", side_effect=RuntimeError("private-test-value")):
             rid = run_once(ctx)

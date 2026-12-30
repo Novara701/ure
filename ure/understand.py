@@ -8,10 +8,12 @@ from . import comparison, textutil, year_review
 from .creators import episode_request, video_link
 
 LEAD_INS = [
+    (r"^(?:where|when|how)\s+(?:did|does|do|was|were)\s+(.+?)\s+(?:come (?:about|from|into being)|originate|begin|start|first appear|invented|discovered)$", "origin"),
+    (r"^(?:(?:what (?:is|are)|explain) )?(?:the )?(?:origins?|history) of\s+", "origin"),
     (r"^(?:please\s+)?(?:tell|give|write|narrate)(?: me)? (?:the |a )?(?:story|narrative|history) (?:of|behind|about)\s+", "story"),
     (r"^(please\s+)?(can you\s+)?(compare)\s+", "compare"),
     (r"^(what|which)\s+(caused|causes|led to)\s+", "causes"),
-    (r"^(why)\s+(did|does|is|are|was|were)\s+", "why"),
+    (r"^(why)\s+(do|did|does|is|are|was|were|can|would)\s+", "why"),
     (r"^(how)\s+(does|do|did|is|are|can|could)\s+", "how"),
     (r"^(what|who)\s+(is|are|was|were|does|do|did)\s+", "define"),
     (r"^(please\s+)?(can you\s+)?(investigate|examine|research|explain|describe|discuss|analy[sz]e|look into|find out about|tell me about|tell me)\s+", "investigate"),
@@ -60,7 +62,7 @@ def _clean_subject(q):
     for pat, name in LEAD_INS:
         m = re.match(pat, q, re.I)
         if m:
-            q = q[m.end():].strip()
+            q = m[1] if name == "origin" and m.lastindex else q[m.end():].strip()
             intent = name
             break
     return q, intent
@@ -120,7 +122,7 @@ def analyze(query):
                 "story": True, "needs_current": False, "review_year": review,
                 "through": min(today, datetime.date(review, 12, 31)).isoformat()}
     subject = re.sub(r"^(?:everything that |what )?happened (?:in |to |during )?", "", subject, flags=re.I) or subject
-    story = intent == "story" or bool(re.search(r"\b(?:story of|chronology|timeline|narrative|tell the story)\b", original, re.I))
+    story = intent in {"story", "origin"} or bool(re.search(r"\b(?:story of|chronology|timeline|narrative|tell the story)\b", original, re.I))
     compare = None
     for pat in COMPARE:
         m = pat.search(topic.rstrip("?. "))
@@ -149,6 +151,15 @@ def analyze(query):
         current = True
     if current:
         terms = textutil.current_terms(subject)
+    if intent == "origin" and best == "general":
+        best = "history"
+    # Keep the original wording for the writer. Remove question scaffolding only
+    # when there is a meaningful subject left to search for.
+    if intent in {"why", "how", "causes"} and not current:
+        shorter = re.sub(r"\b(?:makes? (?:me|us|you|people)|works?|happens?)\b", "", subject, flags=re.I)
+        if len(textutil.term_set(shorter)) >= 2 or re.search(r"\bworks?$", subject, re.I):
+            terms = textutil.content_terms(shorter) or terms
+            search_text = " ".join(w for w in search_text.split() if textutil.stem(w) in terms) or search_text
     return {
         "query": original, "subject": subject, "search_text": search_text, "terms": sorted(set(terms)),
         "intent": intent, "discipline": best, "discipline_hits": best_hits, "compare": compare,
@@ -173,12 +184,29 @@ def plan(an, cfg, exclude=()):
     if an.get("episodes") and not an["episodes"]["topic"]:
         return [_direction(1, "Published episode notes", [an["episodes"]["show"]], an["terms"])]
     st = an["search_text"]
-    dirs = [_direction(1, "Core question", [st], an["terms"])]
+    canonical = textutil.alternate_spelling(st)
+    dirs = [_direction(1, "Core question", [canonical], an["terms"])]
     if an.get("publication") or (an.get("discussion") and an.get("platform")):
         return dirs
     if an["headlines"] and not an["terms"]:
         return dirs
     n = 2
+    if an["intent"] in {"origin", "why", "how", "causes", "story"} and not (
+            an["needs_current"] or an.get("ranking") or an.get("discussion") or an.get("episodes")):
+        variants = []
+        if an["intent"] in {"origin", "story"}:
+            focus = " ".join(canonical.split()[:2]) if len(canonical.split()) >= 4 else canonical
+            variants.extend([("Historical background", f"{focus} history"),
+                             ("Early accounts", f"origins of {canonical}")])
+        else:
+            wording = " ".join(textutil.tokens(an["query"]))[:240]
+            variants.append(("Question in context", wording))
+        if st != canonical:
+            variants.append(("Original spelling", st))
+        for label, query in variants:
+            if query != canonical:
+                dirs.append(_direction(n, label, [query], textutil.content_terms(query)))
+                n += 1
     if an["compare"]:
         for item in an["compare"]:
             words = " ".join(w for w in textutil.tokens(item) if w not in textutil.STOP)

@@ -135,6 +135,43 @@ def tasks_for(providers, directions, an, counts, rounds_left=0):
                 yield provider, direction, lookup
 
 
+_EXPLANATIONS = {
+    "origin": re.compile(r"\b(?:origin\w*|histor\w*|first|populari[sz]\w*|tradition\w*|depict\w*|introduced|dates? back|began|became|century|earliest|evolved)\b", re.I),
+    "why": re.compile(r"\b(?:because|due to|caus\w*|reason\w*|result\w*|explains?|leading to|why|when|happens?|produces?)\b", re.I),
+    "how": re.compile(r"\b(?:how|works?|process|mechanism|through|using|when|converts?|produces?|by)\b", re.I),
+}
+
+
+def explanation_pattern(an):
+    if any(an.get(k) for k in ("needs_current", "discussion", "episodes", "ranking", "publication", "compare")):
+        return None
+    intent = {"story": "origin", "causes": "why"}.get(an["intent"], an["intent"])
+    return _EXPLANATIONS.get(intent)
+
+
+def followup_query(articles, an):
+    """Search a named concept found in relevant reference text, keeping the question's qualifiers."""
+    terms = set(an["terms"])
+    pattern = explanation_pattern(an)
+    if not pattern or len(terms) < 2:
+        return None
+    for c in articles:
+        name = c.title.partition(" (")[0]
+        if not re.fullmatch(r"[\w '-]{3,70}", name) or len(name.split()) > 5:
+            continue
+        if not textutil.term_set(name) - terms or relevance(c, an) < 1.4:
+            continue
+        passages = textutil.split_sentences(c.abstract[:2000])
+        if not any(pattern.search(s) and len(terms & textutil.term_set(s)) >= max(2, len(terms) * .5)
+                   for s in passages):
+            continue
+        # Only the title and original topic words become queries. No snippets or generated claims.
+        extra = [w for w in an["search_text"].split() if textutil.stem(w) not in textutil.term_set(name)]
+        query = " ".join([name, *extra[-2:]])
+        return c, query + (" history" if an["intent"] == "origin" else "")
+    return None
+
+
 def relevance(cand, an):
     if cand.kind == "video":
         return 4.0 if an.get("video") else 0
@@ -227,6 +264,46 @@ def relevance(cand, an):
     if not overlap or (subjects and not subjects & body):
         return 0
     score = overlap + .3 * len(terms & title) / n
+    pattern = explanation_pattern(an)
+    if pattern and subjects:
+        # A list containing the right words is a poor match for an explanation.
+        # Prefer the subject in a title or opening, and terms used together.
+        words = [w for w in textutil.content_terms(an["search_text"]) if w in subjects]
+        lead = textutil.term_set(cand.abstract[:280] + " " + cand.snippet[:200])
+        # A source found by name can explain the specific link without
+        # mentioning the umbrella topic in its title. Still require a qualifier.
+        if cand.focus and textutil.term_set(cand.focus) <= title and (subjects - textutil.term_set(cand.focus)) & body:
+            return 1.5 + overlap
+        if (re.search(r"\b(?:studio album|feature film|television series|motion picture|video game|song by)\b",
+                      cand.abstract[:220], re.I) or re.search(r"\((?:song|film|album|video game)\)", cand.title, re.I)):
+            if not subjects & {"song", "album", "film", "movie", "music", "television", "game"}:
+                score *= .35
+        if an["intent"] == "origin" and len(words) >= 3:
+            anchors = set(words[:2]) if words[0] in {"name", "word", "term", "idea", "tradition", "custom"} else {words[0]}
+            if not anchors & (title | lead):
+                return 0
+            if set(words[:2]) <= title:
+                score += .75
+        if len(subjects) > 1 and len(body & subjects) == 1 and not title <= subjects:
+            return 0
+        if title == subjects:
+            score += .55
+        if not title & subjects and not lead & subjects:
+            return 0
+        if pattern.search(cand.title):
+            score += .45
+        passages = textutil.split_sentences(cand.abstract[:2000] or cand.snippet)
+        if any(pattern.search(s) and len(textutil.term_set(s) & terms) >= min(n, max(2, n * .5))
+               for s in passages):
+            score += .55
+            # A named subject can explain a phenomenon even when the name
+            # wasn't in the question. Require a match in the introduction.
+            if not title & subjects and lead & subjects and overlap >= .7:
+                score += .55
+        if len(cand.directions) > 1 and overlap >= .5:
+            score += .12
+        if not pattern.search(cand.title + " " + (cand.abstract[:1500] or cand.snippet)):
+            score *= .4 if not title & subjects else .7
     if cand.kind == "blog" and an.get("blogs"):
         score += .65
     if cand.provider == "Wikipedia references":
@@ -253,11 +330,18 @@ def ranked(pool, kept, an, limit, fresh_keys=()):
     """Penalize repeats without discarding useful links if only one index responds."""
     candidates = []
     providers, domains = Counter(), Counter()
+    explanatory = explanation_pattern(an)
+    # Web indexes can list redirects under the destination article's title.
+    # Do not let a redirect count as a second independent source.
+    wiki_titles = {c.title.casefold() for c in pool.values() if c.provider == "Wikipedia"}
     for key, candidate in pool.items():
         domain = verify.origin_key(candidate)
         if key in kept:
             providers[candidate.provider] += 1
             domains[domain] += 1
+            continue
+        if (candidate.kind == "web" and textutil.host_of(candidate.url) == "en.wikipedia.org"
+                and candidate.title.casefold().removesuffix(" - wikipedia") in wiki_titles):
             continue
         score = relevance(candidate, an)
         if score:
@@ -269,6 +353,8 @@ def ranked(pool, kept, an, limit, fresh_keys=()):
         def priority(entry):
             score, domain, key, candidate = entry
             penalty = .14 * providers[candidate.provider] + .32 * domains[domain]
+            if explanatory:
+                penalty = min(.48, penalty)
             if candidate.kind == "news" and an["headlines"]:
                 penalty *= .6
             # Retain the provider's order for equally relevant headlines on the same day.

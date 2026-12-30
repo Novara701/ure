@@ -1,6 +1,7 @@
 """Runs one piece of research end to end. Every event it emits describes something that happened."""
 import datetime
 import logging
+import re
 import threading
 import time
 from collections import Counter
@@ -13,6 +14,8 @@ from .providers import Wikipedia, Wikisource, crossref_lookup
 
 log = logging.getLogger("ure")
 _stats_lock = threading.Lock()
+_PROMO = re.compile(r"^(?:read on\b|click here\b|did you (?:ever )?(?:know|wonder)\b|"
+                    r"to (?:help explain|save you)\b|sign up\b|subscribe\b|in this article\b)", re.I)
 
 
 class Events:
@@ -72,28 +75,47 @@ def _merge(pool, cand, direction_id):
     return False
 
 
-def extract_findings(text, qterms, dterms, source_dirs, limit):
+def extract_findings(text, qterms, dterms, source_dirs, limit, *, pattern=None, title=""):
     qterms = set(qterms)
     if not qterms:
         return []
     need = min(2, len(qterms))
+    title_terms = textutil.term_set(title) & qterms if pattern else set()
     scored = []
     for para in text.split("\n"):
-        for s in textutil.split_sentences(para):
+        sentences = textutil.split_sentences(para)
+        for i, s in enumerate(sentences):
             if not (24 <= len(s) <= 420) or not (s[0].isupper() or s[0].isdigit()):
                 continue
             if "http" in s or textutil.readable_ratio(s) < 0.75:
                 continue
+            if pattern and (s.endswith("?") or _PROMO.search(s)):
+                continue
             ts = textutil.term_set(s)
             q = len(ts & qterms)
-            if q < need or q / len(qterms) < 0.4:
-                continue
+            explains = pattern and pattern.search(s)
+            contextual = q < need or q / len(qterms) < 0.4
+            if contextual:
+                # A mechanism or historical detail may use a pronoun. Keep
+                # its antecedent with it and cite only contiguous source text.
+                if not explains or not i:
+                    continue
+                prev = sentences[i-1]
+                pair = prev + " " + s
+                combined = (textutil.term_set(prev) | ts) & qterms
+                if (len(pair) > 420 or "http" in prev or not prev[0].isupper() or _PROMO.search(prev)
+                        or not qterms & textutil.term_set(prev)
+                        or len(combined) < need or len(combined | title_terms) < len(qterms) * .6):
+                    continue
+                s, ts, q = pair, textutil.term_set(pair), len(combined)
             best_dir, best_hits = source_dirs[0], -1
             for did in source_dirs:
                 hits = len(ts & dterms.get(did, set()))
                 if hits > best_hits:
                     best_dir, best_hits = did, hits
             score = (q / len(qterms)) * 2 + 0.5 * min(max(best_hits, 0), 2) + (0.2 if 80 <= len(s) <= 280 else 0)
+            if explains:
+                score += .9
             scored.append((score, s, best_dir, ts))
     if not scored and len(qterms) >= 3:
         # A subject and its explanation can occur in adjacent sentences. Require both to match.
@@ -225,7 +247,7 @@ def _run(ctx, run_id, ev):
                 results = [c for c in results if c.kind != "social"]
             return results
 
-        def collect(futs, by_name=False, origin=None):
+        def collect(futs, by_name=False, origin=None, related_name=""):
             # Requests run concurrently. Merge in plan order so latency cannot change citation IDs.
             for fut, (p, d, q) in futs.items():
                 provider_name = origin or p.name
@@ -245,6 +267,11 @@ def _run(ctx, run_id, ev):
                     cands = [c for c in cands if comparison.match_followup(c, name)][:1]
                     for c in cands:
                         c.focus, c.focus_direction = name, d["id"]
+                if related_name:
+                    for c in cands:
+                        if (textutil.term_set(related_name) <= textutil.term_set(c.title)
+                                and search.explanation_pattern(an).search(c.title + " " + c.snippet)):
+                            c.focus, c.focus_direction = related_name, d["id"]
                 for c in cands:
                     if _merge(pool, c, d["id"]):
                         fresh_keys.add(c.key())
@@ -254,7 +281,16 @@ def _run(ctx, run_id, ev):
             def submit(batch):
                 return {ex.submit(lookup, p, q): (p, d, q) for p, d, q in batch}
 
-            pending = submit(tasks)
+            # Reserve the last broad web lookup for a concept discovered in
+            # reference text. This stays within the existing request caps.
+            deferred = []
+            if (rnd == 1 and row["mode"] != "quick" and qterms and search.explanation_pattern(an)
+                    and any(isinstance(p, Wikipedia) for p, _, _ in tasks)):
+                for p in providers:
+                    options = [t for t in tasks if t[0] is p and p.name in {"Mwmbl", "SearXNG", "Tavily", "Brave"}]
+                    if len(options) >= 3:
+                        deferred.append(options[-1])
+            pending = submit(t for t in tasks if t not in deferred)
             if rnd == 1 and an.get("ranking") and an["ranking"]["role"]:
                 # Start name searches as soon as reference results arrive, while wider searches run.
                 profiles = {f: task for f, task in pending.items() if isinstance(task[0], Wikipedia)}
@@ -271,20 +307,44 @@ def _run(ctx, run_id, ev):
             if (rnd == 1 and row["mode"] != "quick"
                     and not an.get("ranking") and not an["needs_current"] and qterms
                     and "Wikipedia" in readers):
-                first = next((f for f, (p, _, _) in pending.items() if isinstance(p, Wikipedia)), None)
-                if first:
-                    task = pending.pop(first)
-                    collect({first: task})
+                wiki_tasks = [f for f, (p, _, _) in pending.items() if isinstance(p, Wikipedia)]
+                if wiki_tasks:
+                    explanatory = search.explanation_pattern(an)
+                    collect({f: pending.pop(f) for f in (wiki_tasks if explanatory else wiki_tasks[:1])})
                     articles = [c for c in pool.values() if c.provider == "Wikipedia" and search.relevance(c, an) >= .65]
-                    if articles and time.monotonic() < deadline:
-                        article = max(articles, key=lambda c: search.relevance(c, an))
+                    articles.sort(key=lambda c: -search.relevance(c, an))
+                    followup = search.followup_query(articles, an) if deferred else None
+                    related_name = ""
+                    if followup and followup[1].lower() not in used_queries:
+                        lead, related = followup
+                        related_name = lead.title.partition(" (")[0]
+                        direction = next(d for d in directions if d["id"] in lead.directions)
+                        direction["queries"].append(related)
+                        used_queries.add(related.lower())
+                        db.set_plan(run_id, directions)
+                        ev.emit("plan", directions=directions)
+                        deferred = [(p, direction, related) for p, _, _ in deferred]
+                    related_tasks = submit(deferred)
+                    links = {}
+                    if explanatory and len(articles) > 2:
+                        # Look up references for both a related entity and the main subject.
+                        words = textutil.content_terms(an["search_text"])
+                        articles[1:] = sorted(articles[1:], key=lambda c: (
+                            textutil.content_terms(c.title)[:1] != words[:1],
+                            -len(set(words[:2]) & textutil.term_set(c.title)),
+                            -len(c.directions)))
+                    for article in articles[:2 if explanatory else 1]:
+                        if time.monotonic() >= deadline:
+                            break
+                        direction = next(d for d in directions if d["id"] in article.directions)
                         ev.log(f"Checking publisher links cited by {article.title}.")
                         events = []
                         if an.get("review_year"):
                             events = article.abstract.splitlines() + [entry for _, entry in article.events]
                         refs = ex.submit(readers["Wikipedia"].references, ctx.fetcher, article.title, qterms, 8, events)
-                        collect({refs: (task[0], task[1], "References in " + article.title)},
-                                origin="Wikipedia references")
+                        links[refs] = (readers["Wikipedia"], direction, "References in " + article.title)
+                    collect(links, origin="Wikipedia references")
+                    collect(related_tasks, related_name=related_name)
             collect(pending)
         stats["unique"] = len(pool)
 
@@ -433,7 +493,8 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
             text = provider_text
             original_ok = bool(text)
             retrieval = "Wikipedia article text"
-            if wiki and (c.focus or 0 <= w.wiki_rank < cfg["wiki_full"]) and time.monotonic() < deadline:
+            full_limit = cfg["wiki_full"] + (2 if search.explanation_pattern(an) else 0)
+            if wiki and (c.focus or 0 <= w.wiki_rank < full_limit) and time.monotonic() < deadline:
                 try:
                     full = wiki.full_text(fetcher, c.title)
                     if full:
@@ -515,8 +576,15 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
                 found = [f for f in found if str(an["review_year"]) in f["text"]]
         elif an.get("ranking") and c.focus:
             found = comparison.passages(text, c.focus, an["ranking"], c.focus_direction, 5 if original_ok else 2)
+        elif c.focus and c.provider != "Wikipedia" and search.explanation_pattern(an):
+            name = textutil.term_set(c.focus)
+            found = extract_findings(text, qterms | name, dterms, [c.focus_direction], limit * 2,
+                                     pattern=search.explanation_pattern(an), title=c.title)
+            found = [f for f in found if name & textutil.term_set(f["text"])
+                     and (qterms - name) & textutil.term_set(f["text"])][:limit]
         else:
-            found = extract_findings(text, passage_terms, dterms, sorted(c.directions) or ["d1"], limit) if text else []
+            found = extract_findings(text, passage_terms, dterms, sorted(c.directions) or ["d1"], limit,
+                                     pattern=search.explanation_pattern(an), title=c.title) if text else []
             if not found and text and c.kind in {"news", "blog"} and an["headlines"] and passage_terms != qterms:
                 # Headlines can be figurative. Prefer opening passages that
                 # mention the actual subject in a topic-matched article.
