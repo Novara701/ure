@@ -69,6 +69,8 @@ class Settings:
         self.llm_base_url = _env("URE_LLM_BASE_URL").rstrip("/")
         self.llm_model = _env("URE_LLM_MODEL")
         self.llm_key = _env("URE_LLM_KEY")
+        self.llm_fallback_model = _env("URE_LLM_FALLBACK_MODEL", "auto")
+        self.run_timeout = None
         self.llm_timeout = max(1, _int("URE_LLM_TIMEOUT", 180))
         self.llm_label = _env("URE_LLM_LABEL") or self.llm_model
         self.legal_date = "21 December 2026"

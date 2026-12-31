@@ -168,9 +168,9 @@ def _ref_line(s):
         bits.append(f"({s['published']})")
     elif s.get("year"):
         bits.append(f"({s['year']})")
-    bits.append(s["title"] + ".")
+    bits.append(s["title"].rstrip(".") + ".")
     if s.get("venue"):
-        bits.append(s["venue"] + ".")
+        bits.append(s["venue"].rstrip(".") + ".")
     elif s.get("publisher"):
         bits.append(s["publisher"] + ".")
     return " ".join(bits)

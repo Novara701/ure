@@ -151,8 +151,8 @@ def make_context(tmp=None, fail=(), llm=None, **overrides):
     fetcher = FakeFetcher(settings, fail)
 
     class SyncContext(Context):
-        def start(self, run_id, wait=False):
-            self._guarded(run_id)
+        def start(self, run_id, wait=False, *, retry_from=None):
+            self._guarded(run_id, retry_from)
 
     ctx = SyncContext(settings, db=db, fetcher=fetcher, llm=llm, providers=default_providers(settings))
     return ctx

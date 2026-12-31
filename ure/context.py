@@ -20,13 +20,13 @@ class Context:
         self.providers = providers if providers is not None else default_providers(settings)
         self._slots = threading.BoundedSemaphore(max(1, settings.max_concurrent_runs))
 
-    def _guarded(self, run_id):
+    def _guarded(self, run_id, retry_from=None):
         with self._slots:
             self.db.set_status(run_id, "running", stage="Starting")
-            pipeline.run(self, run_id)
+            pipeline.run(self, run_id, retry_from)
 
-    def start(self, run_id, wait=False):
-        t = threading.Thread(target=self._guarded, args=(run_id,), daemon=True, name=f"run-{run_id}")
+    def start(self, run_id, wait=False, *, retry_from=None):
+        t = threading.Thread(target=self._guarded, args=(run_id, retry_from), daemon=True, name=f"run-{run_id}")
         t.start()
         if wait:
             t.join()

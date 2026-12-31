@@ -82,6 +82,13 @@ def analyze(query):
         r"(?:report|analysis|overview|account|summary) (?:on|of|about) ", "", topic, flags=re.I,
     )
     topic = re.sub(r"^(?:please )?(?:can|could|would) you (?:please )?", "", topic, flags=re.I)
+    papers = bool(re.search(r"\b(?:research papers?|peer[- ]reviewed|academic (?:literature|papers?|research)|"
+                            r"journal articles?|literature review|scientific studies|meta-analysis)\b", topic, re.I))
+    if papers:
+        topic = re.sub(r"^(?:(?:find|show|give|write|summari[sz]e|review|list|discuss|provide)(?: me)? )?"
+                       r"(?:(?:a|the|an|recent|published|detailed|comprehensive|peer[- ]reviewed|academic|scientific|"
+                       r"research|journal) )*(?:papers?|studies|articles?|literature review|literature|research) "
+                       r"(?:on|of|about|into|regarding) ", "", topic, flags=re.I)
     # Distinguish a request for reactions from a factual question about a platform.
     blogs = bool(re.search(r"\b(?:blogs?|bloggers?|blog posts?)\b", topic, re.I))
     platform_re = r"Hacker News|Reddit|Mastodon|Lemmy|X|Twitter|Bluesky|TikTok|YouTube"
@@ -121,7 +128,12 @@ def analyze(query):
                 "discipline_hits": 0, "compare": None, "ranking": None, "headlines": False,
                 "story": True, "needs_current": False, "review_year": review,
                 "through": min(today, datetime.date(review, 12, 31)).isoformat()}
+    period = None if video or episodes or discussion else year_review.named_period(subject, today)
+    if period:
+        subject = f"{period[0]} {period[1]}"
+        intent = "timeline"
     subject = re.sub(r"^(?:everything that |what )?happened (?:in |to |during )?", "", subject, flags=re.I) or subject
+    subject = re.sub(r"^everything (?:you (?:need to )?know )?about (?:the )?", "", subject, flags=re.I) or subject
     story = intent in {"story", "origin"} or bool(re.search(r"\b(?:story of|chronology|timeline|narrative|tell the story)\b", original, re.I))
     compare = None
     for pat in COMPARE:
@@ -149,6 +161,8 @@ def analyze(query):
         current = True
     if best == "sports" and stems & {"score", "fixture", "standing"} and not textutil.years_in(original):
         current = True
+    if period:
+        current = False
     if current:
         terms = textutil.current_terms(subject)
     if intent == "origin" and best == "general":
@@ -163,7 +177,8 @@ def analyze(query):
     return {
         "query": original, "subject": subject, "search_text": search_text, "terms": sorted(set(terms)),
         "intent": intent, "discipline": best, "discipline_hits": best_hits, "compare": compare,
-        "video": video, "episodes": episodes,
+        "video": video, "episodes": episodes, "papers": papers,
+        "period": period,
         "story": story, "needs_current": current, "discussion": discussion, "blogs": blogs,
         "platform": platform[1].lower() if platform and discussion else "",
         "ranking": comparison.criterion(original, subject) if not (compare or episodes or video) else None,
@@ -191,6 +206,18 @@ def plan(an, cfg, exclude=()):
     if an["headlines"] and not an["terms"]:
         return dirs
     n = 2
+    if an.get("period"):
+        topic, year = an["period"]
+        dirs[0]["calendar"] = f"{year} in {topic}"
+        for label, keywords in [("Chronology", "timeline major events"), ("Year in review", "year in review"),
+                                ("Public affairs", "politics government"), ("Business and society", "economy society"),
+                                ("Culture and sport", "culture sports"), ("Science and environment", "science environment")]:
+            dirs.append(_direction(n, label, [f"{canonical} {keywords}"], textutil.content_terms(keywords)))
+            n += 1
+    if an.get("papers"):
+        for label, keywords in [("Research reviews", "systematic review"), ("Original studies", "empirical study")]:
+            dirs.append(_direction(n, label, [f"{canonical} {keywords}"], textutil.content_terms(keywords)))
+            n += 1
     if an["intent"] in {"origin", "why", "how", "causes", "story"} and not (
             an["needs_current"] or an.get("ranking") or an.get("discussion") or an.get("episodes")):
         variants = []

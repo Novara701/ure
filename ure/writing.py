@@ -6,6 +6,7 @@ from collections import defaultdict
 import requests
 
 from . import textutil
+from .chapters import PAPERS
 from .llm import DEPTH, parse_article
 
 
@@ -54,6 +55,7 @@ def records_for(sources, findings, mode):
             "id": sid, "title": source["title"][:250], "type": source["type"],
             "date": source.get("published") or str(source.get("year") or ""),
             "publisher": source.get("publisher", "")[:100], "read": source["retrieval"],
+            "authors": source.get("authors", [])[:4], "venue": source.get("venue", "")[:150],
             "status": source["status"], "possible_disagreement": any(
                 f["strength"] == "disputed" for f in grouped[sid]),
             "passages": passages + source.get("context", []),
@@ -238,13 +240,15 @@ def _creator_brief(an, sources, findings):
     return {"kind": "brief", "answer": entries[0], "note": EPISODE_NOTE, "sections": sections, "model": None}
 
 
-def _evidence_brief(an, sources, findings, reason):
+def _evidence_brief(an, sources, findings, reason, mode):
     """Use only attributable passages, even when the writer declines to draw a conclusion."""
     from .search import explanation_pattern
 
     pattern = explanation_pattern(an)
     terms = set(an["terms"])
     by_id = {s["sid"]: s for s in sources if s["status"] in {"verified", "partial", "conflicting"}}
+    pair = re.search(r"\b(\w+) and (\w+)\b", an["subject"], re.I)
+    linked = textutil.term_set(pair[0]) & terms if pair else set()
     choices = []
     for f in findings:
         source = by_id.get(f["sid"])
@@ -258,6 +262,20 @@ def _evidence_brief(an, sources, findings, reason):
             continue
         title = textutil.term_set(source["title"])
         quality = len(matched) / max(1, len(terms))
+        if len(linked) == 2:
+            if linked <= words:
+                quality += 2
+            elif (an["intent"] == "origin" and len(terms - linked) >= 2
+                  and not (terms - linked) <= (words | title) and not linked <= title):
+                # A single homonym alongside the broad topic is weak evidence for a relationship.
+                continue
+        if re.match(r"^(?:it|this|they|these|that|he|she|their|its|those|however|also|such)\b", text, re.I):
+            quality -= 1.5
+        if an["intent"] in {"how", "why", "causes", "define"} and re.search(
+                r"\b(?:because|due to|result(?:s|ing)? from|caused by|occurs? when|is the|are the)\b", text, re.I):
+            quality += 1.0
+        if an.get("papers") and source.get("type") in PAPERS:
+            quality += .55
         if pattern and pattern.search(text):
             quality += .65
         if terms and terms <= (title | words):
@@ -272,19 +290,49 @@ def _evidence_brief(an, sources, findings, reason):
             quality += .25
         choices.append((quality, f.get("score", 0), source, text, words))
 
-    excerpts, seen, origins = [], [], set()
-    for _, _, source, text, words in sorted(choices, key=lambda item: item[:2], reverse=True):
-        origin = source.get("origin") or source["sid"]
-        if origin in origins or any(textutil.jaccard(words, other) > .55 for other in seen):
-            continue
-        origins.add(origin)
-        seen.append(words)
-        label = "From the abstract, " if source.get("retrieval", "").startswith("Abstract") else ""
-        excerpts.append(f'{label}“{text}” [{source["sid"]}].')
-        if len(excerpts) == 3:
+    # Keep the first passage self-contained. An opening like "It was ..." is
+    # unreadable without its reference, even if the sentence matched a keyword.
+    sections = defaultdict(list)
+    seen, origins, counts = [], set(), defaultdict(int)
+    answer = ""
+    cap = {"quick": 3, "standard": 7, "deep": 12, "extensive": 18}[mode]
+    ranked = sorted(choices, key=lambda item: item[:2], reverse=True)
+    for alternate in (False, True):
+        for quality, _, source, text, words in ranked:
+            sid = source["sid"]
+            origin = source.get("origin") or sid
+            if (not alternate and origin in origins) or counts[sid] >= (3 if mode in {"deep", "extensive"} else 2):
+                continue
+            if any(textutil.jaccard(words, other) > .47 for other in seen):
+                continue
+            if answer and quality < .65:
+                continue
+            origins.add(origin)
+            counts[sid] += 1
+            seen.append(words)
+            quote = f'“{text}” [{sid}].'
+            if not answer:
+                answer = quote
+            else:
+                if source.get("type") in PAPERS:
+                    group = "Studies and research findings"
+                elif re.search(r"\b(?:century|introduced|first|began|became|originated|\d{4})\b", text, re.I):
+                    group = "Historical context"
+                elif re.search(r"\b(?:because|result\w*|caus\w*|process|through|when|leads? to)\b", text, re.I):
+                    group = "How it happens"
+                else:
+                    group = "Related findings"
+                name = source.get("publisher") or source.get("venue") or source["title"]
+                name = re.sub(r"\[S\d+\]", "", name[:100])
+                if source.get("retrieval", "").startswith("Abstract"):
+                    name += " (abstract)"
+                sections[group].append(f'{name} · {quote}')
+            if len(seen) == cap:
+                break
+        if len(seen) == cap:
             break
 
-    if not excerpts:
+    if not answer:
         topic = an["search_text"][:160]
         suffix = {"origin": "earliest records", "story": "timeline", "why": "causes",
                   "how": "how it works", "causes": "underlying causes", "define": "definition"}.get(
@@ -308,12 +356,12 @@ def _evidence_brief(an, sources, findings, reason):
         notes.append("These passages provide context, but they do not establish a definitive answer.")
     elif reason:
         notes.append(reason)
-    return {"kind": "partial", "model": None, "answer": excerpts[0],
-            "sections": [{"heading": "Other accounts", "paragraphs": excerpts[1:]}] if excerpts[1:] else [],
+    return {"kind": "partial", "model": None, "answer": answer,
+            "sections": [{"heading": heading, "paragraphs": lines} for heading, lines in sections.items()],
             "note": " ".join(notes)}
 
 
-def _fallback(an, sources, findings, reason):
+def _fallback(an, sources, findings, reason, mode="standard"):
     if an.get("episodes") or an.get("video"):
         return _creator_brief(an, sources, findings)
     if an.get("discussion"):
@@ -346,7 +394,7 @@ def _fallback(an, sources, findings, reason):
     if fact:
         article.update(kind="fact", answer=fact, note="Direct quotation from the cited source.")
         return article
-    return _evidence_brief(an, sources, findings, reason)
+    return _evidence_brief(an, sources, findings, reason, mode)
 
 
 def compose(writer, an, mode, sources, findings, log, previous=None):
@@ -360,7 +408,7 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
         if records:
             prior = (previous or {}).get("writeup") or {}
             if (prior.get("kind") == "model" and prior.get("model") == writer.label
-                    and prior.get("edition") == 3 and not prior.get("incomplete")
+                    and prior.get("edition") == 4 and not prior.get("incomplete")
                     and prior.get("sections") and not an["needs_current"]
                     and records == records_for(previous["sources"], previous["findings"], mode)
                     and [(s["sid"], s.get("url")) for s in sources]
@@ -376,7 +424,7 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
             try:
                 result = writer.write(an, mode, records)
                 if result and result.get("insufficient"):
-                    return _fallback(an, sources, findings, "insufficient")
+                    return _fallback(an, sources, findings, "insufficient", mode)
                 if result:
                     note = "Open a citation to check how the source supports the interpretation."
                     if an.get("episodes"):
@@ -385,9 +433,13 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
                         if not any(r["type"] == "Public post" and f'[{r["id"]}]' in result["answer"] for r in records):
                             return _reactions(an, sources, findings)
                         note = POST_NOTE
+                    if result.get("chapters"):
+                        log(f"Completed {result['completed']} of {result['chapters']} planned chapters.")
+                    if result.get("retried"):
+                        log("Recovered a cited report on the second writing attempt.")
                     if result.get("incomplete"):
-                        note = "This report reached its writing limit. Only completed passages are shown. " + note
-                    return dict(result, kind="model", edition=3, model=writer.label, note=note)
+                        note = "Part of the report could not be completed. Only finished, cited passages are shown. " + note
+                    return dict(result, kind="model", edition=4, model=writer.label, note=note)
                 log("The writer returned no usable cited answer. Showing the available evidence.")
             except requests.Timeout:
                 reason = "The writing service timed out. The retrieved evidence is still available below."
@@ -404,4 +456,4 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
                 log(f"The writing service could not complete the report ({type(exc).__name__}).")
     else:
         reason = "The hosted writer is not configured. This brief shows the available evidence."
-    return _fallback(an, sources, findings, reason)
+    return _fallback(an, sources, findings, reason, mode)

@@ -149,14 +149,50 @@ class Work:
         self.data = {}
 
 
-def run(ctx, run_id):
+def run(ctx, run_id, retry_from=None):
     ev = Events(ctx.db, run_id)
     try:
-        _run(ctx, run_id, ev)
+        if retry_from is not None:
+            _rewrite(ctx, run_id, ev, retry_from)
+        else:
+            _run(ctx, run_id, ev)
     except Exception:
         log.exception("research run failed: %s", run_id)
         ctx.db.set_status(run_id, "error", error="Something went wrong while running this research. Try again.")
         ev.emit("failed", message="Something went wrong while running this research. Try again.")
+
+
+def _rewrite(ctx, run_id, ev, parent):
+    """Write a new report from the owner's original evidence snapshot."""
+    started = time.monotonic()
+    db = ctx.db
+    rep = parent["report"].copy()
+    an = understand.analyze(parent["query"])
+    collected = rep["generated_at"][:10]
+    if an.get("period") and any(re.match(r"^\d{1,2} \w+ \d{4} — ", f["text"]) for f in rep["findings"]):
+        an["review_year"] = an["period"][1]
+    if an.get("review_year"):
+        an["through"] = min(collected, f"{an['review_year']}-12-31")
+    db.set_plan(run_id, parent.get("plan") or [])
+    for source in rep["sources"]:
+        db.save_source(run_id, source["sid"], source)
+    ev.stage("writing", "Writing from the saved sources and checking citations")
+    article = writing.compose(ctx.llm, an, parent["mode"], rep["sources"], rep["findings"], ev.log)
+    comparison.illustrate(article, an.get("ranking"), rep["sources"], rep["findings"])
+    rep["writeup"] = article
+    rep["generated_summary"] = ({"text": article["answer"], "model": article["model"]} if article["model"] else None)
+    notice = f"Written from sources saved on {collected}."
+    freshness = rep["scope"].get("freshness", "").removeprefix(notice).strip()
+    rep["scope"] = dict(rep["scope"], freshness=f"{notice} {freshness}".strip())
+    rep["limitations"] = list(rep["limitations"])
+    if article["model"]:
+        rep["limitations"][0] = "Open the cited passages to check important claims and interpretations."
+    elapsed = round(time.monotonic() - started, 1)
+    rep["method"] = dict(rep["method"], research_seconds=0, writing_seconds=elapsed,
+                         elapsed=elapsed, model=article["model"])
+    db.save_report(run_id, rep, rep["method"])
+    db.set_status(run_id, "done", stage="Finished")
+    ev.emit("done")
 
 
 def _run(ctx, run_id, ev):
@@ -173,6 +209,9 @@ def _run(ctx, run_id, ev):
 
     ev.stage("understanding", "Reading the question")
     an = understand.analyze(row["query"])
+    if an.get("period"):
+        year = an["period"][1]
+        an["through"] = min(datetime.date.today(), datetime.date(year, 12, 31)).isoformat()
     if not (an.get("video") or an.get("episodes") or an.get("review_year")):
         publication = requested_publication(row["query"], ctx.providers)
         if publication:
@@ -239,9 +278,11 @@ def _run(ctx, run_id, ev):
         def lookup(provider, query):
             if time.monotonic() >= deadline:
                 raise ProviderError("time budget reached")
-            if an.get("review_year") and isinstance(provider, Wikipedia):
+            if isinstance(provider, Wikipedia) and (an.get("review_year") or
+                    (an.get("period") and query == f"{an['period'][1]} in {an['period'][0]}")):
+                size = {"quick": 8, "standard": 16, "deep": 30, "extensive": 48}[row["mode"]]
                 return year_review.wikipedia(ctx.fetcher, query, datetime.date.fromisoformat(an["through"]),
-                                             12 if query.isdigit() else 6)
+                                             size if query.isdigit() or an.get("period") else max(6, size // 3))
             results = provider.search(ctx.fetcher, query, cfg["per_query"])
             if not an.get("discussion"):
                 results = [c for c in results if c.kind != "social"]
@@ -339,9 +380,10 @@ def _run(ctx, run_id, ev):
                         direction = next(d for d in directions if d["id"] in article.directions)
                         ev.log(f"Checking publisher links cited by {article.title}.")
                         events = []
-                        if an.get("review_year"):
+                        if an.get("review_year") or article.events:
                             events = article.abstract.splitlines() + [entry for _, entry in article.events]
-                        refs = ex.submit(readers["Wikipedia"].references, ctx.fetcher, article.title, qterms, 8, events)
+                        limit = min(18, cfg["fetch"] // 2) if events else 8
+                        refs = ex.submit(readers["Wikipedia"].references, ctx.fetcher, article.title, qterms, limit, events)
                         links[refs] = (readers["Wikipedia"], direction, "References in " + article.title)
                     collect(links, origin="Wikipedia references")
                     collect(related_tasks, related_name=related_name)
@@ -447,8 +489,12 @@ def _run(ctx, run_id, ev):
         db.save_source(run_id, w.sid, _public(w.data))
 
     writing_started = time.monotonic()
+    if ctx.settings.run_timeout:
+        an["write_deadline"] = started + ctx.settings.run_timeout
     stats["research_seconds"] = round(writing_started - started, 1)
     ev.stage("writing", "Writing the answer and checking citations" if ctx.llm.enabled else "Reviewing the evidence")
+    if an.get("period") and any(w.cand.events for w in works):
+        an["review_year"] = an["period"][1]
     previous = db.recent_report(row) if ctx.llm.enabled and not an["needs_current"] and not row.get("parent_id") else None
     writeup = writing.compose(ctx.llm, an, row["mode"], sources, findings, ev.log, previous)
     comparison.illustrate(writeup, an.get("ranking"), sources, findings)
@@ -553,7 +599,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
                     doi_check = "unchecked"
             with _stats_lock:
                 stats["doi_checks"][doi_check] = stats["doi_checks"].get(doi_check, 0) + 1
-        limit = (5 if cfg["fetch"] >= 16 else 3) if original_ok else 2
+        limit = (8 if cfg["fetch"] >= 28 else 5 if cfg["fetch"] >= 16 else 3) if original_ok else 3
         passage_terms = qterms
         if c.kind in {"news", "blog"}:
             # A specialist outlet supplies context, while the original must still
@@ -568,7 +614,7 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
         elif c.events or c.text_origin == "year":
             found = [{"text": line, "score": 3.0, "direction": sorted(c.directions)[0]}
                      for line in text.splitlines()]
-        elif an.get("review_year"):
+        elif an.get("review_year") or (an.get("period") and c.provider == "Wikipedia references" and c.topics):
             # Only use original articles, never the calendar's link text as evidence.
             anchor = set(c.topics) if c.provider == "Wikipedia references" else textutil.term_set(c.title) - qterms
             found = extract_findings(text, anchor, dterms, sorted(c.directions), limit) if text else []
@@ -605,6 +651,16 @@ def _process(ctx, run_id, ev, w, qterms, dterms, cfg, deadline, readers, stats, 
                 side = comparison.subject_terms(c.title, an["compare"])
                 if side:
                     found = extract_findings(text, side, dterms, sorted(c.directions) or ["d1"], limit)
+        if (not found and original_ok and c.doi and doi_check != "mismatch" and provider_text
+                and len(qterms & textutil.term_set(provider_text)) >= .6 * len(qterms)
+                and not an.get("review_year") and not an.get("ranking")):
+            # A publisher landing page can load successfully without containing
+            # the paper. Retain a matching indexed abstract with accurate attribution.
+            found = extract_findings(provider_text, passage_terms, dterms, sorted(c.directions), 3)
+            if found:
+                text, original_ok = provider_text, False
+                retrieval = f"Abstract supplied by {c.abstract_provider or c.provider}"
+                reason = "the publisher page did not contain the matching passage"
         if c.published and c.kind == "news":
             for finding in found:
                 finding["score"] += .35

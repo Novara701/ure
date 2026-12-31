@@ -194,6 +194,13 @@ def create_app(settings=None, ctx=None, *, archive=None):
             parent_id = parent["id"]
             valid = {d["id"] for d in (parent.get("plan") or [])}
             exclude = [x for x in request.form.getlist("exclude") if x in valid]
+        options = {}
+        if request.form.get("rewrite") == "1":
+            if (not parent_id or not ctx.llm.enabled or parent["status"] != "done"
+                    or query != parent["query"] or mode != parent["mode"]
+                    or not (parent.get("report") or {}).get("findings")):
+                abort(400)
+            options["retry_from"] = parent
         ip = request.remote_addr or "unknown"
         wait = retry_after(g.uid, ip)
         if wait:
@@ -214,7 +221,7 @@ def create_app(settings=None, ctx=None, *, archive=None):
 
             def stream():
                 yield initial.rsplit("</body>", 1)[0]
-                worker = ctx.start(run_id)
+                worker = ctx.start(run_id, **options)
                 last = 0
                 while worker.is_alive():
                     updates = ctx.db.events_after(run_id, last)
@@ -235,7 +242,7 @@ def create_app(settings=None, ctx=None, *, archive=None):
 
             return Response(stream_with_context(stream()), mimetype="text/html",
                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-        ctx.start(run_id)
+        ctx.start(run_id, **options)
         return redirect(url_for("run_page", run_id=run_id), 303)
 
     @app.get("/r/<run_id>")

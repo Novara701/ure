@@ -30,7 +30,7 @@ def select_providers(providers, an, publisher_limit=9):
     topic = an["discipline"]
     news = (an["needs_current"] or str(datetime.date.today().year) in an["terms"]
             or (topic in {"news", "sports", "economics"} and not textutil.years_in(an["query"])))
-    academic = set(an["terms"]) & {"journal", "paper", "study", "trial"}
+    academic = an.get("papers") or set(an["terms"]) & {"journal", "paper", "study", "trial"}
     selected = []
     editions = shortlist(providers, an, publisher_limit)
     technical = topic == "technology" or bool(set(an["terms"]) & {"linux", "docker", "react", "sql", "git", "rust"})
@@ -71,7 +71,7 @@ def select_providers(providers, an, publisher_limit=9):
             continue
         if an["headlines"] and not academic and p.name in ("OpenAlex", "Crossref", "Wikisource", "Europe PMC"):
             continue
-        if isinstance(p, EuropePMC) and topic not in {"medicine", "science", "environment"}:
+        if isinstance(p, EuropePMC) and not academic and topic not in {"medicine", "science", "environment"}:
             continue
         if isinstance(p, Wikisource) and topic not in {"religion", "law", "history", "government", "general"}:
             continue
@@ -106,6 +106,9 @@ def tasks_for(providers, directions, an, counts, rounds_left=0):
         for query in (direction["queries"][:1] if an.get("review_year") else direction["queries"]):
             for provider in providers:
                 lookup = query
+                if an.get("period") and direction.get("calendar") and isinstance(provider, Wikipedia):
+                    yield provider, direction, direction["calendar"]
+                    counts[provider.name] += 1
                 if an.get("review_year"):
                     if isinstance(provider, Wikipedia):
                         lookup = direction["calendar"]
@@ -120,7 +123,7 @@ def tasks_for(providers, directions, an, counts, rounds_left=0):
                     # Leave room to search by names discovered in the reference results.
                     if provider.name in {"Mwmbl", "SearXNG", "Brave", "Wikisource", "OpenAlex", "Crossref"}:
                         cap = 1
-                if (an["needs_current"] or an["discipline"] == "sports") and provider.name in ("OpenAlex", "Crossref"):
+                if not an.get("papers") and (an["needs_current"] or an["discipline"] == "sports") and provider.name in ("OpenAlex", "Crossref"):
                     cap = 1
                 if cap is not None and cap >= 4:
                     cap -= min(2, rounds_left)
@@ -179,6 +182,10 @@ def relevance(cand, an):
         return 3.4 if an.get("episodes") else 0
     if cand.observations:
         return 2.0
+    if an.get("period") and cand.text_origin == "year":
+        return 5.0
+    if an.get("period") and cand.provider == "Wikipedia references" and len(cand.topics) >= 3:
+        return 2.1
     terms = set(an["terms"])
     title = textutil.term_set(cand.title)
     body = title | textutil.term_set(cand.abstract[:2500] + " " + cand.snippet)
@@ -263,6 +270,17 @@ def relevance(cand, an):
     subjects = terms - textutil.years_in(an["query"])
     if not overlap or (subjects and not subjects & body):
         return 0
+    if len(subjects) == 1 and not an.get("ranking"):
+        # A common noun appearing only as an acronym is usually a different entity.
+        # Keep deliberate acronym queries and names with a matching normal spelling.
+        word = next(iter(subjects))
+        def spellings(value):
+            return [w for w in re.findall(r"\b[A-Za-z]{3,}\b", value) if textutil.stem(w.lower()) == word]
+        asked = spellings(an["query"])
+        mentions = spellings(cand.title + " " + (cand.abstract[:900] or cand.snippet))
+        if (asked and len(word) >= 4 and not any(w.isupper() for w in asked) and mentions and all(w.isupper() for w in mentions)
+                and re.search(r"[a-z]", cand.title) and any(w.lower().endswith("s") for w in asked)):
+            return 0
     score = overlap + .3 * len(terms & title) / n
     pattern = explanation_pattern(an)
     if pattern and subjects:
@@ -306,6 +324,10 @@ def relevance(cand, an):
             score *= .4 if not title & subjects else .7
     if cand.kind == "blog" and an.get("blogs"):
         score += .65
+    if an.get("papers") and cand.provider in {"OpenAlex", "Crossref", "Europe PMC"} and overlap >= .5:
+        score += .45 + .5 * bool(cand.abstract)
+    if an.get("period") and str(an["period"][1]) in body:
+        score += .35
     if cand.provider == "Wikipedia references":
         score += .18
     if comparison.subject_terms(cand.title, an.get("compare")):

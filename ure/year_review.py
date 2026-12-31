@@ -56,6 +56,27 @@ DATE = re.compile(rf"^(?:({_MONTH}) (\d{{1,2}})|(\d{{1,2}}) ({_MONTH}))\b(?:\s*[
 PLANNED = re.compile(r"\b(?:scheduled to|expected to|set to|plans to|will (?:be|take|hold|host)|predicted to)\b", re.I)
 
 
+def named_period(subject, today):
+    """Preserve the named topic when retrieving a calendar for a particular year."""
+    subject = re.sub(r"\bthis year\b", str(today.year), subject, flags=re.I)
+    subject = re.sub(r"\blast year\b", str(today.year - 1), subject, flags=re.I)
+    years = textutil.years_in(subject)
+    if len(years) != 1 or re.search(rf"\b(?:{_MONTH})\b", subject, re.I):
+        return None
+    year = int(next(iter(years)))
+    if re.fullmatch(rf"{year} in [\w '’-]+", subject, re.I):
+        subject = "events in " + subject
+    if year > today.year or not re.search(r"\b(?:happened|took place|events|year in review|timeline|recap)\b", subject, re.I):
+        return None
+    name = re.sub(r"^(?:.*?\b(?:happened|took place|events|year in review|timeline|recap)\b\s*)", "", subject, flags=re.I)
+    name = re.sub(rf"\b{year}\b", " ", name)
+    name = re.sub(r"^(?:(?:in|to|for|of|across|during|throughout|from|the)\s+)+|\s+(?:in|during|throughout|for)$",
+                  "", " ".join(name.split()), flags=re.I).strip()
+    if not name or not re.fullmatch(r"[\w '’-]{2,70}", name) or len(name.split()) > 7:
+        return None
+    return (name.title() if name.islower() else name, year)
+
+
 def sample(events, limit):
     """Select events across months before taking a second event from the same month."""
     groups = {}
@@ -70,7 +91,14 @@ def sample(events, limit):
     while groups and len(chosen) < limit:
         for month in list(groups):
             rows = groups[month]
-            idx = min(range(len(rows)), key=lambda i: abs(len(rows[i][1]) - 155))
+            # Prefer developments with wider consequences over isolated incidents.
+            def importance(row):
+                body = row[1]
+                return (bool(re.search(r"\b(?:elections?|appointed|resigns?|government|treaty|parliament|"
+                                       r"president|prime minister|championship|olympic|landmark|national|"
+                                       r"discovery|breakthrough|record|reform|strike|protests?)\b", body, re.I)),
+                        -abs(len(body) - 155))
+            idx = max(range(len(rows)), key=lambda i: importance(rows[i]))
             chosen.append(rows.pop(idx))
             if not rows:
                 del groups[month]
@@ -85,7 +113,7 @@ def dated_lines(text, year, today):
         line = line.strip()
         if line.startswith("=="):
             active = None
-            if re.search(r"scheduled|predicted|future events|see also|references|external links", line, re.I):
+            if re.search(r"scheduled|predicted|future events|see also|references|external links|^=+ *(?:births|deaths|obituaries) *=+$", line, re.I):
                 break
             continue
         match = DATE.match(line)
@@ -113,7 +141,7 @@ def wikipedia(fetcher, title, today, limit):
         "explaintext": "1", "exsectionformat": "wiki", "titles": title, "redirects": "1",
     }, ttl=3600, attempts=1)
     for page in data.get("query", {}).get("pages", []):
-        if page.get("title") != title:
+        if page.get("title", "").casefold() != title.casefold():
             continue
         text = page.get("extract", "")
         events = sample(dated_lines(text, year, today), limit)
