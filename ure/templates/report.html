@@ -38,7 +38,7 @@
         {% if rep.writeup %}
         {% set article = rep.writeup %}
         <div class="writeup">
-          <h2 class="answer-label">{{ 'Timeline' if article.kind == 'timeline' else 'Short answer' if article.kind in ('model', 'data', 'fact') else 'What the sources say' if article.kind == 'partial' else 'Search leads' if article.suggested_query else 'Evidence brief' }}</h2>
+          <h2 class="answer-label">{{ 'Year in review' if article.months_covered is defined else 'Timeline' if article.kind == 'timeline' else 'Short answer' if article.kind in ('model', 'data', 'fact') else 'What the sources say' if article.kind == 'partial' else 'Search leads' if article.suggested_query else 'Evidence brief' }}</h2>
           <p class="lead-answer">{{ article.answer|cites }}</p>
           {% if rep.scope.freshness %}<p class="date-note">{{ rep.scope.freshness }}</p>{% endif %}
           {% for part in article.sections %}

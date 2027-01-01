@@ -3,7 +3,6 @@ import datetime
 import io
 import re
 from collections import Counter
-from xml.sax.saxutils import escape
 
 from . import textutil, verify
 
@@ -108,7 +107,9 @@ def build(row, an, directions, sources, findings, conflicts, stats, cfg, writeup
     if an.get("episodes"):
         freshness = "Episode dates refer to catalog listings. A newly listed episode may cover older events."
     elif an.get("review_year"):
-        freshness = f"Selected events from {an['review_year']} through {an['through']}. Coverage is not exhaustive."
+        count = writeup.get("months_covered")
+        coverage_note = f"{count} of {int(an['through'][5:7])} months covered. " if count is not None else ""
+        freshness = f"{coverage_note}Selected events through {an['through']}. Coverage is not exhaustive."
     elif an["needs_current"]:
         cutoff = (now.date() - datetime.timedelta(days=7)).isoformat()
         if not any(cutoff <= s["published"] <= now.date().isoformat() for s in dated):
@@ -266,13 +267,6 @@ def pdf_available():
         return False
 
 
-def _safe(s):
-    table = {"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u00a0": " "}
-    for k, v in table.items():
-        s = s.replace(k, v)
-    return s.encode("cp1252", "replace").decode("cp1252")
-
-
 def render_pdf(rep):
     if (rep.get("writeup") or {}).get("kind") in {"model", "timeline", "fact"}:
         from .pdf import render_article
@@ -283,15 +277,18 @@ def render_pdf(rep):
     from reportlab.lib.units import mm
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
+    from .pdf import _fonts, _markup
+
+    serif, _, sans, label = _fonts()
     ss = getSampleStyleSheet()
-    body = ParagraphStyle("b", parent=ss["BodyText"], fontName="Times-Roman", fontSize=11, leading=15, spaceAfter=6)
-    small = ParagraphStyle("s", parent=body, fontName="Helvetica", fontSize=9, leading=12, textColor="#4B5563")
-    h1 = ParagraphStyle("h1", parent=ss["Heading1"], fontName="Helvetica-Bold", fontSize=18, leading=22)
-    h2 = ParagraphStyle("h2", parent=ss["Heading2"], fontName="Helvetica-Bold", fontSize=13, leading=16, spaceBefore=12)
-    h3 = ParagraphStyle("h3", parent=ss["Heading3"], fontName="Helvetica-Bold", fontSize=11, leading=14, spaceBefore=8)
+    body = ParagraphStyle("b", parent=ss["BodyText"], fontName=serif, fontSize=11, leading=15, spaceAfter=6)
+    small = ParagraphStyle("s", parent=body, fontName=sans, fontSize=9, leading=12, textColor="#4B5563")
+    h1 = ParagraphStyle("h1", parent=ss["Heading1"], fontName=label, fontSize=18, leading=22)
+    h2 = ParagraphStyle("h2", parent=ss["Heading2"], fontName=label, fontSize=13, leading=16, spaceBefore=12)
+    h3 = ParagraphStyle("h3", parent=ss["Heading3"], fontName=label, fontSize=11, leading=14, spaceBefore=8)
 
     def P(text, style=body):
-        return Paragraph(escape(_safe(text)), style)
+        return Paragraph(_markup(text, style.fontName), style)
 
     story = [P(rep["query"], h1), P(f"{rep['mode_label']}, {rep['generated_at'][:10]}. {len(rep['sources'])} sources selected.", small)]
     for kind, line in _article_blocks(rep):
@@ -316,5 +313,5 @@ def render_pdf(rep):
         story.append(Spacer(1, 2))
     buf = io.BytesIO()
     SimpleDocTemplate(buf, pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=18 * mm, bottomMargin=18 * mm,
-                      title=_safe(rep["query"])[:120]).build(story)
+                      title=rep["query"][:120]).build(story)
     return buf.getvalue()

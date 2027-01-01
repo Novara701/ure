@@ -5,7 +5,7 @@ from collections import defaultdict
 
 import requests
 
-from . import textutil
+from . import chapters, textutil, year_review
 from .chapters import PAPERS
 from .llm import DEPTH, parse_article
 
@@ -112,7 +112,7 @@ def _series(source):
     return lead, detail
 
 
-def _timeline(an, findings, reason):
+def _timeline(an, findings, reason, mode="standard"):
     """Build a dated reading edition if no usable narrative is available."""
     entries = defaultdict(list)
     for f in findings:
@@ -138,7 +138,7 @@ def _timeline(an, findings, reason):
                 continue
             picks.append(item)
             seen.add(item[0])
-            if len(seen) == 2:
+            if len(seen) == {"quick": 1, "standard": 2, "deep": 3, "extensive": 5}[mode]:
                 break
 
     def excerpt(item):
@@ -387,7 +387,7 @@ def _fallback(an, sources, findings, reason, mode="standard"):
 
     if an.get("review_year"):
         explanation = "A full narrative could not be supported." if reason == "insufficient" else reason
-        timeline = _timeline(an, findings, explanation)
+        timeline = _timeline(an, findings, explanation, mode)
         if timeline:
             return timeline
     fact = _direct_fact(an, sources, findings)
@@ -398,6 +398,15 @@ def _fallback(an, sources, findings, reason, mode="standard"):
 
 
 def compose(writer, an, mode, sources, findings, log, previous=None):
+    article = _compose(writer, an, mode, sources, findings, log, previous)
+    if article["kind"] == "model" and not (an.get("discussion") or an.get("episodes")):
+        chapters.remove_repetition(article)
+    if an.get("review_year") or (an.get("period") and an.get("through")):
+        year_review.organize(article, an, findings, mode)
+    return article
+
+
+def _compose(writer, an, mode, sources, findings, log, previous):
     if an.get("video") or (an.get("episodes") and not any(s["type"] == "Episode description" for s in sources)):
         return _creator_brief(an, sources, findings)
     if an.get("discussion") and not any(s["type"] == "Public post" for s in sources):
@@ -408,7 +417,7 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
         if records:
             prior = (previous or {}).get("writeup") or {}
             if (prior.get("kind") == "model" and prior.get("model") == writer.label
-                    and prior.get("edition") == 4 and not prior.get("incomplete")
+                    and prior.get("edition") == 5 and not an.get("review_year") and not prior.get("incomplete")
                     and prior.get("sections") and not an["needs_current"]
                     and records == records_for(previous["sources"], previous["findings"], mode)
                     and [(s["sid"], s.get("url")) for s in sources]
@@ -439,7 +448,7 @@ def compose(writer, an, mode, sources, findings, log, previous=None):
                         log("Recovered a cited report on the second writing attempt.")
                     if result.get("incomplete"):
                         note = "Part of the report could not be completed. Only finished, cited passages are shown. " + note
-                    return dict(result, kind="model", edition=4, model=writer.label, note=note)
+                    return dict(result, kind="model", edition=5, model=writer.label, note=note)
                 log("The writer returned no usable cited answer. Showing the available evidence.")
             except requests.Timeout:
                 reason = "The writing service timed out. The retrieved evidence is still available below."

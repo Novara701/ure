@@ -17,7 +17,7 @@ U-R-E appends `/chat/completions` to the base URL. The optional label is private
 
 The writer receives the question, selected passages, source details and relevant data. U-R-E checks citations and literal numbers against those records. A source can still be misinterpreted, so inspect the cited evidence before relying on a conclusion.
 
-With enough evidence, Standard can split detailed requests into two chapters. Deep and Extensive can draft up to three and four chapters concurrently. Each chapter is independently checked. These extra calls can increase provider usage. Finished, cited text survives an interrupted stream on NVIDIA.
+With enough evidence, Standard can draft up to three chapters, Deep up to four and Extensive up to six. At most four chapters run concurrently. Year reviews check elapsed months against the dated records. When an annual index has gaps, U-R-E can query the corresponding monthly archives and follow their publisher links. Each chapter is independently checked. These extra calls can increase provider usage. Finished, cited text survives an interrupted stream on NVIDIA.
 
 `URE_LLM_FALLBACK_MODEL` sets a backup model on the same endpoint. The default `auto` pairs `qwen/qwen4-35b-a3b` on NVIDIA with `nvidia/nemotron-3.5-lightning-30b-a3b`. Other endpoints and primary models require an explicit backup ID. An empty value disables retries. When enabled, a stalled or unusable draft can be retried once with fewer passages within the original time budget. Authentication and rate limit errors do not trigger retries.
 

@@ -370,6 +370,8 @@ def ranked(pool, kept, an, limit, fresh_keys=()):
             candidates.append((score, domain, key, candidate))
     social_left = min(5, max(1, limit // 2)) - sum(1 for k in kept if pool[k].kind == "social")
     chosen = []
+    # Cover months before giving another slot to a redundant calendar or headline.
+    covered = {day.month for k in kept for day, _ in pool[k].events}
     post_bodies = {pool[k].post_text.casefold() for k in kept if pool[k].kind == "social"}
     while candidates and len(chosen) < limit:
         def priority(entry):
@@ -380,7 +382,8 @@ def ranked(pool, kept, an, limit, fresh_keys=()):
             if candidate.kind == "news" and an["headlines"]:
                 penalty *= .6
             # Retain the provider's order for equally relevant headlines on the same day.
-            return score - penalty, score, candidate.published, key in fresh_keys
+            new_months = {day.month for day, _ in candidate.events} - covered
+            return len(new_months), score - penalty, score, candidate.published, key in fresh_keys
         best = max(candidates, key=priority)
         candidates.remove(best)
         _, domain, _, candidate = best
@@ -390,6 +393,7 @@ def ranked(pool, kept, an, limit, fresh_keys=()):
             post_bodies.add(candidate.post_text.casefold())
             social_left -= 1
         chosen.append(candidate)
+        covered.update(day.month for day, _ in candidate.events)
         providers[candidate.provider] += 1
         domains[domain] += 1
     return chosen

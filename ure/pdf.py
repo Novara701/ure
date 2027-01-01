@@ -1,6 +1,7 @@
 """Reading edition of the cited article. Full research records stay in the other exports."""
 import io
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
@@ -18,22 +19,47 @@ INK, PURPLE, MUTED = "#1A1C32", "#54438B", "#505467"
 WIDTH, HEIGHT = A4
 
 
+_FONT_DIR = Path(__file__).parent / "static" / "fonts" / "pdf"
+
+
 @lru_cache(maxsize=1)
 def _fonts():
-    fonts = []
-    for name, location, fallback in (
-        ("URESerif", "noto/NotoSerif-Regular", "Times-Roman"),
-        ("URETitle", "noto/NotoSerif-Bold", "Times-Bold"),
-        ("UREText", "lato/Lato-Regular", "Helvetica"),
-        ("URELabel", "lato/Lato-Heavy", "Helvetica-Bold"),
-    ):
-        path = Path("/usr/share/fonts/truetype") / (location + ".ttf")
-        if path.is_file():
-            pdfmetrics.registerFont(TTFont(name, str(path)))
-            fonts.append(name)
-        else:
-            fonts.append(fallback)
-    return fonts
+    # Serverless hosts don't reliably supply any system fonts.
+    files = {"URESerif": "NotoSerif-Regular", "URETitle": "NotoSerif-Bold",
+             "UREText": "Lato-Regular", "URELabel": "Lato-Heavy"}
+    for name, filename in files.items():
+        pdfmetrics.registerFont(TTFont(name, str(_FONT_DIR / (filename + ".ttf"))))
+    return tuple(files)
+
+
+@lru_cache(maxsize=1)
+def _cjk():
+    font = TTFont("URECJK", str(_FONT_DIR / "DroidSansFallbackFull.ttf"))
+    pdfmetrics.registerFont(font)
+    return font.face.charToGlyph
+
+
+def _markup(text, font):
+    """Switch only unsupported runs, keeping the underlying Unicode text searchable."""
+    if text.isascii():
+        return escape(text)
+    primary = pdfmetrics.getFont(font).face.charToGlyph
+    alternate = "UREText" if font in {"URESerif", "URETitle"} else "URESerif"
+    secondary = pdfmetrics.getFont(alternate).face.charToGlyph
+
+    def choose(char):
+        code = ord(char)
+        if code < 128 or primary.get(code):
+            return font
+        if secondary.get(code):
+            return alternate
+        return "URECJK" if _cjk().get(code) else font
+
+    runs = []
+    for name, chars in groupby(text, choose):
+        run = escape("".join(chars))
+        runs.append(run if name == font else f'<font name="{name}">{run}</font>')
+    return "".join(runs)
 
 
 def render_article(rep, reference):
@@ -89,20 +115,32 @@ def render_article(rep, reference):
     source = style(sans, 9.7, 13, PURPLE, leftIndent=26, firstLineIndent=-26, spaceAfter=3)
 
     def paragraph(line, fmt=body, prefix=""):
-        return Paragraph(prefix + CITE.sub(cite, escape(line).replace(" [S", "&nbsp;[S")), fmt)
+        return Paragraph(prefix + CITE.sub(cite, _markup(line, fmt.fontName).replace(" [S", "&nbsp;[S")), fmt)
 
-    story = [Paragraph(escape(rep["query"]), headline),
+    summary_label = "YEAR IN REVIEW" if "months_covered" in article else "THE SHORT ANSWER"
+    story = [Paragraph(_markup(rep["query"], title), headline),
              paragraph(article["answer"], intro,
-                       f'<font name="{label}" color="{PURPLE}" size="9">THE SHORT ANSWER</font><br/>')]
+                       f'<font name="{label}" color="{PURPLE}" size="9">{summary_label}</font><br/>')]
     if rep["scope"].get("freshness"):
-        story.append(Paragraph(escape(rep["scope"]["freshness"]), small))
+        story.append(Paragraph(_markup(rep["scope"]["freshness"], sans), small))
     if article.get("incomplete") or any(refs[sid].get("type") in {"Public post", "Episode description"} for sid in used):
-        story.append(Paragraph(escape(article["note"]), small))
+        story.append(Paragraph(_markup(article["note"], sans), small))
     for section in article["sections"]:
-        story.append(Paragraph(escape(section["heading"]), heading))
+        story.append(Paragraph(_markup(section["heading"], label), heading))
         story.extend(paragraph(p) for p in section["paragraphs"])
     if any(refs[sid]["status"] == "conflicting" for sid in used):
         story.append(Paragraph("Some cited sources may disagree. See the comparison in the full research record.", small))
+    if used and rep["mode"] in {"deep", "extensive"}:
+        method = rep["method"]
+        searches = sum(method.get("searches", {}).values())
+        providers = len([v for v in method.get("searches", {}).values() if v])
+        abstracts = sum(refs[sid]["retrieval"].startswith("Abstract") for sid in used)
+        note = (f"U-R-E selected {len(refs)} sources from {searches} searches across {providers} providers. "
+                f"The article cites {len(used)} of those sources.")
+        if abstracts:
+            note += f" Only an abstract was available for {abstracts} of the cited sources."
+        note += " Citation checks cover source identifiers and figures. Interpretations still require review."
+        story.extend([Paragraph("Research scope and limitations", heading), Paragraph(note, small)])
     if used:
         story.append(Paragraph("SOURCES     /     OPEN A REFERENCE TO READ THE ORIGINAL", subtitle))
         for sid in used:
@@ -112,9 +150,12 @@ def render_article(rep, reference):
                 note = " (public post, claims unverified)"
             elif s.get("type") == "Episode description":
                 note = " (episode notes only)"
-            text = escape(reference(s) + note)
+            text = _markup(reference(s) + note, sans)
             badge = f'<font name="{label}" color="#936630">[{sid}]</font>'
-            story.append(Paragraph(badge + "&nbsp;&nbsp;&nbsp; " + linked(sid, text), source))
+            entry = Paragraph(badge + "&nbsp;&nbsp;&nbsp; " + linked(sid, text), source)
+            if sid in used[-3:-1]:
+                entry.keepWithNext = True
+            story.append(entry)
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=38, rightMargin=38, topMargin=64, bottomMargin=52,
                             title=rep["query"][:150], author="U-R-E")

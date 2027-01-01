@@ -17,8 +17,8 @@ NUMBER = re.compile(r"(?<!\w)[+-]?\d+(?:,\d{3})*(?:\.\d+)?")
 DEPTH = {
     "quick": (6, "150 to 250", 900),
     "standard": (16, "600 to 900", 2500),
-    "deep": (25, "1000 to 1600", 4200),
-    "extensive": (36, "1600 to 2400", 6100),
+    "deep": (28, "1600 to 2600", 5400),
+    "extensive": (44, "2800 to 4500", 7800),
 }
 
 SYSTEM = """You are the author of a research article for a curious reader. Answer the user's exact question in your own words.
@@ -173,7 +173,8 @@ def validate_summary(text, allowed_ids, evidence=None, post_platforms=None, epis
                 continue
         if evidence is not None:
             cited = " ".join(evidence[sid] for sid in refs)
-            if re.search(r"\bindependent(?:ly)? (?:sources?|accounts?|confirm\w*|corroborat\w*|verif\w*)\b", claim, re.I):
+            if re.search(r"\b(?:independent(?:ly)? (?:sources?|accounts?|confirm\w*|corroborat\w*|verif\w*)"
+                         r"|(?:sources|accounts|reports) independently)\b", claim, re.I):
                 # Distinct URLs cannot prove separate reporting.
                 continue
             # An event and its cause are different claims. Reject unsupported exclusive explanations.
@@ -211,10 +212,20 @@ def _check_chronology(article, records, months):
 
     def checked(paragraph):
         kept = []
+        anchor = set()
+        sources = set()
+        comments = []
         for sentence in _sentences(paragraph):
-            lines = [line for sid in CITE.findall(sentence) for line in passages[sid]]
+            cited = set(CITE.findall(sentence))
+            lines = [line for sid in cited for line in passages[sid]]
             named = set(_MONTH.findall(sentence))
-            if not named <= allowed or _RELATIVE_TIME.search(sentence):
+            if named:
+                # Even a rejected date ends the previous event. Its commentary
+                # must never slide back onto an unrelated, earlier event.
+                anchor = set()
+            if named and _MONTH.search(sentence)[0] not in allowed:
+                continue
+            if _RELATIVE_TIME.search(sentence):
                 continue
             if not named <= set(_MONTH.findall(" ".join(lines))):
                 continue
@@ -223,6 +234,28 @@ def _check_chronology(article, records, months):
             if any(not any(date in _event_dates(line) and len(terms & textutil.term_set(line)) >= 2
                            for line in lines) for date in _event_dates(sentence)):
                 continue
+            if named:
+                # A passing mention of a month isn't enough to date an event.
+                if not any(named.intersection(_MONTH.findall(line))
+                           and len(terms & textutil.term_set(line)) >= 2 for line in lines):
+                    continue
+                anchor, sources = terms, cited
+                comments.clear()
+            elif len(anchor & terms) < (1 if sources & cited else 2):
+                # An annual digest may mention hundreds of unrelated events
+                # under one source ID. Require a link to this particular event.
+                continue
+            else:
+                # Avoid successive glosses on the same event. Keep new measurements,
+                # names, sources and qualifications even if the language is similar.
+                claim = CITED_END.sub("", sentence)
+                details = (cited | _numbers(claim) | set(re.findall(r"\b[A-Z][\w-]+", claim[1:]))
+                           | (set(textutil.tokens(claim)) & (textutil.NEGATIONS | {"may", "might", "could"})))
+                if any(details == prior and len(terms & words) >= 4
+                       and len(terms & words) >= .4 * min(len(words), len(terms))
+                       for words, prior in comments):
+                    continue
+                comments.append((terms, details))
             kept.append(sentence)
         return " ".join(kept)
 
@@ -263,6 +296,11 @@ def parse_article(raw, records):
             continue
         block = re.sub(r"^(?:the )?(?:short |direct )?answer:\s*", "", block, flags=re.I)
         validated = validate_summary(block, set(evidence), evidence, post_platforms, episodes)
+        if validated and _event_dates(block) and not _event_dates(validated):
+            # If a dated opening was rejected, a dependent comment such as
+            # “This incident...” is no longer an account of that event.
+            if re.match(r"^(?:this|that|these|those|it|his|her|their|its|he|she|they)\b", validated, re.I):
+                continue
         if episodes and not answer and not any(f"[{sid}]" in validated for sid in episodes):
             continue
         if post_platforms and not answer and not any(f"[{sid}]" in validated for sid in post_platforms):
@@ -474,7 +512,7 @@ class LLM:
                       "Example format: Main finding [S1]. Supporting detail [S2]. Why it matters [S1] [S2]. "
                       "Return INSUFFICIENT_EVIDENCE only if no relevant facts are supported.")
         try:
-            result = self._generate(system, an["query"], smaller, min(2600, tokens),
+            result = self._generate(system, an["query"], smaller, min(3800, tokens),
                                     deadline=deadline, partial=partial, model=backup)
         except (requests.RequestException, ValueError, KeyError, IndexError):
             if article:
@@ -497,28 +535,41 @@ Do not invent causes or dates, extrapolate from animals to humans, or confuse an
 Assignment: """ + chapter.assignment
             if an.get("review_year"):
                 task += (" Use event dates through " + an["through"] + ", never publication dates or plans. "
-                         "Include multiple developments per month where possible. Use original reporting "
+                         "Cover EACH month of the interval in chronological order. Start each paragraph with an "
+                         "explicit event date or month in a natural past-tense sentence. Name the subject again "
+                         "in supporting sentences. Give each new event its own date, even within a paragraph. "
+                         "Paraphrase the event. "
+                         "Never copy a dated entry or format a paragraph as a date followed by a dash. "
+                         "Use several distinct events per month, with concrete "
+                         "details about what changed, who was affected, and outcomes. Explain a consequence "
+                         "only when it is documented. Avoid generic commentary about an event's importance. "
+                         "Use original reporting "
                          "for context. State explicit dates as given, in ascending order. Avoid relative dates "
                          "like days later. Do not infer dates from nearby events. Omit unrelated events outside this interval.")
             else:
                 task += " " + guidance(an)
+            if not chapter.months:
+                others = ", ".join(p.heading for p in parts if p is not chapter)
+                task += f" Other chapters handle {others}. Stay focused on your assignment."
             if index == 0:
                 task += " Open with a specific, direct answer to the exact question."
             else:
                 task += " Begin with a distinct finding. Avoid restating the introduction or definitions."
-            depth = {"standard": "5 paragraphs of 3 sentences each. Aim for 320 words",
-                     "deep": "6 to 8 paragraphs of 3 sentences each. Aim for 450 words",
-                     "extensive": "8 to 10 paragraphs of 3 sentences each. Aim for 650 words"}
+            depth = {"standard": "6 to 8 developed paragraphs. Aim for 500 words",
+                     "deep": "8 to 10 developed paragraphs. Aim for 750 words",
+                     "extensive": "10 to 14 developed paragraphs. Aim for 950 words"}
             task += f"""
 Write {depth[mode]} when supported, using specific facts and examples from multiple sources.
-Put ## and a short descriptive heading before paragraphs 3 and 5. No introduction about the chapter,
+Each paragraph should add a new fact, comparison, mechanism, concrete example or limitation. Explain how
+specific evidence supports the interpretation. Avoid restating the same claim with different wording.
+Use topic-specific ## headings. Do not reproduce the assignment or outline as a heading. No introduction about the chapter,
 lists or generic conclusions. Each sentence must be understandable without previous sentences.
 End EVERY sentence with one or more supporting source IDs in square brackets before the final period.
 Use only figures and dates found in the cited passages. Example format:
 First finding explained in your own words [S1]. Specific supporting detail from a different passage [S2].
 What this shows about the question [S1] [S2].
 Return only INSUFFICIENT_EVIDENCE if nothing relevant is supported."""
-            result = self._draft(an, task, chapter.records, 2900 if mode == "extensive" else 2200, deadline - 3, True)
+            result = self._draft(an, task, chapter.records, {"extensive": 3800, "deep": 3200, "standard": 2600}[mode], deadline - 3, True)
             if chapter.months and result and result.get("answer"):
                 return _check_chronology(result, chapter.records, chapter.months)
             return result

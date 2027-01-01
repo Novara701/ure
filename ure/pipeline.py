@@ -1,4 +1,5 @@
 """Runs one piece of research end to end. Every event it emits describes something that happened."""
+import calendar
 import datetime
 import logging
 import re
@@ -47,6 +48,11 @@ def _merge(pool, cand, direction_id):
     k = cand.key()
     cur = pool.get(k)
     if cur is None:
+        cand.directions.add(direction_id)
+        pool[k] = cand
+        return True
+    if cand.events and not cur.events:
+        cand.directions.update(cur.directions)
         cand.directions.add(direction_id)
         pool[k] = cand
         return True
@@ -280,7 +286,7 @@ def _run(ctx, run_id, ev):
                 raise ProviderError("time budget reached")
             if isinstance(provider, Wikipedia) and (an.get("review_year") or
                     (an.get("period") and query == f"{an['period'][1]} in {an['period'][0]}")):
-                size = {"quick": 8, "standard": 16, "deep": 30, "extensive": 48}[row["mode"]]
+                size = {"quick": 12, "standard": 36, "deep": 60, "extensive": 96}[row["mode"]]
                 return year_review.wikipedia(ctx.fetcher, query, datetime.date.fromisoformat(an["through"]),
                                              size if query.isdigit() or an.get("period") else max(6, size // 3))
             results = provider.search(ctx.fetcher, query, cfg["per_query"])
@@ -388,6 +394,37 @@ def _run(ctx, run_id, ev):
                     collect(links, origin="Wikipedia references")
                     collect(related_tasks, related_name=related_name)
             collect(pending)
+
+            if rnd == 1 and "Wikipedia" in readers and (an.get("review_year") or an.get("period")):
+                through = datetime.date.fromisoformat(an["through"])
+                coverage = Counter(day.month for c in pool.values() for day, _ in c.events
+                                   if day.year == through.year and day <= through)
+                minimum = {"quick": 1, "standard": 2, "deep": 3, "extensive": 5}[row["mode"]]
+                missing = sorted((m for m in range(1, through.month + 1) if coverage[m] < minimum),
+                                 key=lambda m: coverage[m])
+                if missing and time.monotonic() < deadline:
+                    subject = an["period"][0] if an.get("period") else ""
+                    names = []
+                    if subject:
+                        try:
+                            names = year_review.topic_names(ctx.fetcher, subject)
+                        except Exception:
+                            names = [subject]
+                    direction = directions[0]
+                    ev.stage("searching", "Checking monthly archives for " +
+                             ", ".join(calendar.month_name[m] for m in missing))
+                    def month_search(month):
+                        if time.monotonic() >= deadline:
+                            raise ProviderError("time budget reached")
+                        return year_review.archive_month(ctx.fetcher, through.year, month, through,
+                                                         names, max(3, minimum))
+                    monthly = {}
+                    for month in missing:
+                        query = f"{calendar.month_name[month]} {through.year} {subject}".strip()
+                        direction["queries"].append(query)
+                        monthly[ex.submit(month_search, month)] = (readers["Wikipedia"], direction, query)
+                    db.set_plan(run_id, directions)
+                    collect(monthly)
         stats["unique"] = len(pool)
 
         if rnd == 1 and sum(stats["searches"].values()) == 0:

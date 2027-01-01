@@ -121,6 +121,8 @@ def analyze(query):
     if episodes:
         subject = episodes["topic"] or episodes["show"] or subject
     today = datetime.date.today()
+    if not (video or episodes or discussion or papers):
+        subject = year_review.review_subject(subject)
     review = None if video or episodes else year_review.requested_year(subject, today)
     if review:
         return {"query": original, "subject": str(review), "search_text": f"{review} world events",
@@ -129,6 +131,9 @@ def analyze(query):
                 "story": True, "needs_current": False, "review_year": review,
                 "through": min(today, datetime.date(review, 12, 31)).isoformat()}
     period = None if video or episodes or discussion else year_review.named_period(subject, today)
+    if period and (papers or (intent != "investigate" and not re.search(
+            r"\b(?:happened|events|timeline|year in review|recap)\b", subject, re.I))):
+        period = None
     if period:
         subject = f"{period[0]} {period[1]}"
         intent = "timeline"
@@ -279,6 +284,9 @@ def expansion(an, candidates, used_queries, limit, next_index):
     qterms = set(an["terms"])
     topic_count = Counter()
     for c in candidates:
+        # Reference topics are internal match keys, not searchable display phrases.
+        if c.provider == "Wikipedia references":
+            continue
         for t in dict.fromkeys(c.topics):
             topic_count[t] += 1
     picks = []
@@ -290,18 +298,23 @@ def expansion(an, candidates, used_queries, limit, next_index):
         picks.append(topic)
     if len(picks) < limit:
         pair_count = Counter()
+        originals = {}
         for c in candidates:
-            toks = textutil.content_terms((c.abstract or c.snippet)[:1500])
+            # Count inflections together but send only phrases that actually occurred.
+            tokens = textutil.tokens((c.abstract or c.snippet)[:1500])
             seen = set()
-            for a, b in zip(toks, toks[1:]):
-                if a == b or {a, b} & qterms:
+            for a, b in zip(tokens, tokens[1:]):
+                key = textutil.stem(a), textutil.stem(b)
+                if (len(textutil.content_terms(f"{a} {b}")) != 2 or key[0] == key[1]
+                        or set(key) & qterms):
                     continue
-                seen.add(f"{a} {b}")
+                originals.setdefault(key, Counter())[f"{a} {b}"] += 1
+                seen.add(key)
             pair_count.update(sorted(seen))
         for pair, n in pair_count.most_common(30):
             if n < 3:
                 break
-            picks.append(pair)
+            picks.append(originals[pair].most_common(1)[0][0])
     out = []
     for concept in picks:
         q = f"{an['search_text']} {concept}".strip()

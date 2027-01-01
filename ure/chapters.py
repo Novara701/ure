@@ -25,12 +25,18 @@ _SECTIONS = [
      "who was involved and what changed. Focus on real examples rather than repeating definitions."),
     ("Consequences and open questions", "Examine consequences, competing explanations, exceptions and limits. "
      "End with the most important unresolved issue, without restating the introduction."),
+    ("Contrasting explanations", "Compare different interpretations, rival explanations and boundary conditions. "
+     "Explain which observations distinguish them, without implying a debate when the sources agree."),
+    ("Practical implications", "Trace documented effects for specific groups, places or institutions. "
+     "Evaluate the scale and duration of those effects with measured examples when available."),
 ]
 _CUES = [
     r"\b(?:because|means|origin\w*|process|began|first|refers to|defined|consists?|through)\b",
     r"\b(?:findings?|trial|study|studies|analysis|sample|participants|research|observed|estimated|evidence|results?)\b",
     r"\b(?:example|case|introduced|launched|announced|became|during|following|\d{4})\b",
     r"\b(?:however|affects?|changes?|impact|consequences?|causes?|limited|limits?|risk|uncertain\w*|debate|future|despite)\b",
+    r"\b(?:contrast|alternative|compared|versus|difference|despite|conflict|variation|dispute|whereas)\b",
+    r"\b(?:economic|costs?|community|population|outcomes?|policy|practice|measured|effect|consequences?)\b",
 ]
 
 
@@ -77,14 +83,17 @@ def _periods(an, records, count):
                 months.setdefault(month, {}).setdefault(r["id"], []).append(line)
     if len(months) < count:
         return []
-    keys = sorted(months)
+    keys = list(range(1, int(an["through"][5:7]) + 1))
+    count = min(count, len(keys))
     parts = []
     for i in range(count):
         period = keys[i*len(keys)//count:(i+1)*len(keys)//count]
         dates = {}
         for month in period:
-            for sid, lines in months[month].items():
+            for sid, lines in months.get(month, {}).items():
                 dates.setdefault(sid, []).extend(lines)
+        if not dates:
+            continue
         evidence = [dict(r, passages=dates[r["id"]]) for r in records if r["id"] in dates]
         # Bring original reporting into the chapter that mentions its event.
         anchors = [textutil.term_set(p.split(" — ", 1)[-1]) - set(an["terms"])
@@ -121,27 +130,48 @@ def plan(an, mode, records):
         return []
     count = min({"standard": 2, "deep": 3, "extensive": 4}[mode], max(2, size // 5))
     if an.get("review_year"):
+        if mode == "extensive" and size >= 36:
+            count = 6
+        elif mode == "deep" and size >= 24:
+            count = 4
+        elif mode == "standard" and size >= 24:
+            count = 3
         return _periods(an, records, count)
     if an.get("ranking"):
         return []
     parts = [0, 1, 2, 3] if count == 4 else ([0, 1, 3] if count == 3 else [0, 1])
-    # Give each chapter its own sources to develop. Keep a common reference
-    # for terminology, and balance evidence across chapters with similar cues.
+    if mode == "extensive" and len(records) >= 10 and size >= 50:
+        parts = [0, 1, 2, 4, 5, 3]
+    # Distribute evidence across distinct assignments before borrowing context.
     buckets = {i: [] for i in parts}
-    for record in records[1:]:
+    for record in records:
         def priority(i):
             hits = sum(bool(re.search(_CUES[i], p, re.I)) for p in record["passages"])
             return (hits / max(1, len(record["passages"])) + .35 * (i == 1 and record["type"] in PAPERS)
                     - .45 * len(buckets[i]))
-        buckets[max(parts, key=priority)].append(record)
+        # Start with the strongest ranked source in the direct answer.
+        target = 0 if record is records[0] else max(parts, key=priority)
+        buckets[target].append(record)
     chapters = []
     for i in parts:
-        pool = records[:1] + buckets[i]
-        if sum(len(r["passages"]) for r in pool) < 5:
-            pool = records
+        pool = list(buckets[i])
+        # Only borrow context for sparse chapters. Never give every chapter the
+        # same lead source when distinct lines of evidence are available.
+        for r in records:
+            if sum(len(item["passages"]) for item in pool) >= 5:
+                break
+            if r not in pool:
+                pool.append(r)
         selection = compact(pool, set(an["terms"]), part=i, budget=18000, per_source=6)
         heading, assignment = _SECTIONS[i]
-        if an.get("intent") in {"origin", "story"}:
+        if an.get("papers") and i < 4:
+            heading, assignment = [
+                ("Principal findings", "Synthesize the main findings. Explain the study populations and the process under investigation. State the scope of the evidence."),
+                ("Methods and results", "Compare individual studies, samples, controls, outcomes and effect sizes. Explain the importance of design differences and avoid generalizing beyond the participants."),
+                ("Differences between studies", "Examine where studies diverge, which conditions change the result and what alternative explanations were tested."),
+                ("Limitations and implications", "Discuss the strength of inference, possible confounders and the implications for further research. Differentiate demonstrated outcomes from hypotheses.")
+            ][i]
+        elif an.get("intent") in {"origin", "story"}:
             if i == 0:
                 heading = "Early accounts"
                 assignment = ("Start with the earliest documented examples relevant to the exact question. "
@@ -170,20 +200,9 @@ def _dated_extracts(part):
 
 
 def combine(parts, results):
-    """Assemble in plan order. Keep only checked sentences and remove repeated claims across chapters."""
-    answer, sections, seen = "", [], []
+    """Assemble checked chapters in plan order, regardless of completion order."""
+    answer, sections = "", []
     incomplete = False
-
-    def unique(paragraph):
-        fresh = []
-        for s in re.split(r"(?<=\]\.)\s+", paragraph):
-            words = textutil.term_set(re.sub(r"\[S\d+\]", "", s))
-            if not words or any(words == old or (len(words) > 6 and textutil.jaccard(words, old) > .79)
-                                for old in seen):
-                continue
-            seen.append(words)
-            fresh.append(s)
-        return " ".join(fresh)
 
     for part, result in zip(parts, results):
         if not result or not result.get("answer"):
@@ -194,7 +213,7 @@ def combine(parts, results):
                     sections.append({"heading": part.heading + " · source excerpts", "paragraphs": lines})
             continue
         incomplete |= bool(result.get("incomplete"))
-        lead = unique(result["answer"])
+        lead = result["answer"]
         if lead:
             if not answer:
                 sentences = re.split(r"(?<=\]\.)\s+", lead)
@@ -204,7 +223,7 @@ def combine(parts, results):
             else:
                 sections.append({"heading": part.heading, "paragraphs": [lead]})
         for section in result["sections"]:
-            paragraphs = list(filter(None, map(unique, section["paragraphs"])))
+            paragraphs = section["paragraphs"]
             if paragraphs:
                 title = section["heading"]
                 if title in {"Further analysis", "Analysis"} or part.months:
@@ -254,3 +273,39 @@ def focus_relationship(an, records):
             title = record["title"]
             focused.append(dict(record, passages=passages, title="" if alternatives.search(title) else title))
     return sorted(focused, key=lambda r: -sum(bool(exact.search(p)) for p in r["passages"]))
+
+
+def remove_repetition(article):
+    """Prefer the first supported claim unless a later version adds evidence or qualification."""
+    seen = []
+    def distinct(text):
+        fresh = []
+        for sentence in re.split(r"(?<=\]\.)\s+", text):
+            claim = re.sub(r"\[S\d+\]", "", sentence)
+            words = textutil.term_set(claim)
+            modifiers = set(textutil.tokens(claim)) & (textutil.NEGATIONS | {
+                "may", "might", "could", "only", "estimated", "about", "before", "after", "more", "less",
+                "increased", "decreased", "higher", "lower", "possible", "unlikely"})
+            numbers = set(re.findall(r"\d+(?:[.,]\d+)*%?", claim))
+            if not words:
+                continue
+            duplicate = False
+            for old, qualifiers, figures in seen:
+                if modifiers != qualifiers or numbers != figures:
+                    continue
+                shared = len(old & words)
+                if words == old or (shared >= 5 and shared >= .78 * len(words)
+                                   and shared >= .58 * len(old)):
+                    duplicate = True
+                    break
+            if not duplicate:
+                seen.append((words, modifiers, numbers))
+                fresh.append(sentence)
+        return " ".join(fresh)
+    article["answer"] = distinct(article["answer"]) or article["answer"]
+    sections = []
+    for section in article["sections"]:
+        paragraphs = list(filter(None, (distinct(p) for p in section["paragraphs"])))
+        if paragraphs:
+            sections.append(dict(section, paragraphs=paragraphs))
+    article["sections"] = sections

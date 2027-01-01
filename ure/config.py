@@ -35,7 +35,7 @@ BASE_MODES = {
     },
     "extensive": {
         "label": "Extensive investigation",
-        "note": "Up to three rounds of discovery, within the time and fetch limits set on this server.",
+        "note": "An extended report with multiple lines of evidence, detailed examples and limitations.",
         "directions": 9, "rounds": 3, "per_query": 14, "fetch": 44, "budget": 600, "wiki_full": 3, "per_direction": 6,
     },
 }

@@ -48,12 +48,19 @@ def alternate_spelling(text):
 def stem(w):
     w = w.removesuffix("'s")
     w = _SPELLINGS.get(w, w)
-    if w in {"news", "tennis", "economics", "series", "physics", "analysis", "business", "christmas"}:
+    if w in {"news", "tennis", "economics", "series", "physics", "analysis", "business", "christmas", "crisis"}:
         return w
+    if w in {"crises", "analyses"}:
+        return {"crises": "crisis", "analyses": "analysis"}[w]
+    if w.endswith(("ized", "izing", "izes", "ised", "ising", "ises")) and len(w) >= 5:
+        return w[:-3] + "e" if w.endswith("ing") else w[:-1]
     if len(w) > 5 and w.endswith("ies"):
         return w[:-3] + "y"
     if len(w) > 5 and w.endswith("ing"):
-        return w[:-3]
+        base = w[:-3]
+        if len(base) > 3 and base[-1] == base[-2] and base[-1] in "bdgmnprt":
+            return base[:-1]
+        return base
     if len(w) > 4 and w.endswith("ed"):
         return w[:-2]
     if len(w) > 4 and w.endswith("es") and w[-3] in "sxz":
